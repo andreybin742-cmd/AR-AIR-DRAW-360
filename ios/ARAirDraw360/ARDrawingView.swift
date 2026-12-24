@@ -141,29 +141,31 @@ struct ARDrawingView: UIViewRepresentable {
                     return
                 }
 
-                // Prefer a real/estimated surface hit. If no surface is under
-                // the fingertip, fall back to ARKit's sparse world feature cloud.
-                // This is an approximate depth estimate, not LiDAR-quality depth.
+                // Prefer a depth estimate from ARKit's world feature cloud.
+                // This helps avoid snapping every stroke directly onto a wall
+                // or floor. It is still approximate: RGB feature points do not
+                // reveal the actual fingertip depth like LiDAR would.
                 let worldPoint: SIMD3<Float>
-                if let hit = arView.raycast(
+                if let featurePoint = featureCloudPosition(
+                    from: viewPoint,
+                    featurePoints: featurePoints,
+                    in: arView
+                ) {
+                    worldPoint = featurePoint
+                } else if let hit = arView.raycast(
                     from: viewPoint,
                     allowing: .estimatedPlane,
                     alignment: .any
                 ).first {
+                    // Surface fallback keeps drawing usable in low-texture scenes.
                     let transform = hit.worldTransform
                     worldPoint = SIMD3<Float>(
                         transform.columns.3.x,
                         transform.columns.3.y,
                         transform.columns.3.z
                     )
-                } else if let featurePoint = featureCloudPosition(
-                    from: viewPoint,
-                    featurePoints: featurePoints,
-                    in: arView
-                ) {
-                    worldPoint = featurePoint
                 } else {
-                    statusChanged?("Наведите камеру на текстурную область или поверхность")
+                    statusChanged?("Наведите камеру на хорошо освещённую, текстурную область")
                     return
                 }
 
