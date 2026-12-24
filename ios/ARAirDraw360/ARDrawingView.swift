@@ -38,9 +38,10 @@ struct ARDrawingView: UIViewRepresentable {
         private let frameLock = NSLock()
         private var isProcessingFrame = false
         private var isPinching = false
-        private var activePoints: [SIMD3<Float>] = []
-        private var completedStrokes = 0
         private var lastPoint: SIMD3<Float>?
+        private var previewAnchor: AnchorEntity?
+        private var previewHasSegment = false
+        private var completedStrokes = 0
 
         func attach(view: ARView) { arView = view }
 
@@ -97,7 +98,7 @@ struct ARDrawingView: UIViewRepresentable {
                     }
                 } catch {
                     DispatchQueue.main.async {
-                        self.statusChanged?("Ищу руку в кадре…")
+                        self.statusChanged?("Не удалось распознать руку")
                     }
                 }
             }
@@ -107,8 +108,8 @@ struct ARDrawingView: UIViewRepresentable {
             guard let arView else { return }
 
             if pinching, let screenPoint {
-                // Vision uses a normalized, bottom-left origin. This portrait mapping
-                // is a first-pass calibration and must be verified on a physical device.
+                // Vision returns normalized coordinates with a bottom-left origin.
+                // This initial portrait mapping still needs on-device calibration.
                 let viewPoint = CGPoint(
                     x: (1.0 - screenPoint.y) * arView.bounds.width,
                     y: (1.0 - screenPoint.x) * arView.bounds.height
@@ -131,20 +132,19 @@ struct ARDrawingView: UIViewRepresentable {
                 )
 
                 if !isPinching {
-                    activePoints = []
-                    lastPoint = nil
+                    beginStroke()
                     isPinching = true
                 }
 
                 if let lastPoint {
                     if simd_distance(lastPoint, worldPoint) > 0.008 {
-                        activePoints.append(worldPoint)
+                        addPreviewSegment(from: lastPoint, to: worldPoint)
                         self.lastPoint = worldPoint
                     }
                 } else {
-                    activePoints.append(worldPoint)
-                    lastPoint = worldPoint
+                    self.lastPoint = worldPoint
                 }
+
                 statusChanged?("Рисую — разомкните пальцы для фиксации")
             } else if isPinching {
                 isPinching = false
@@ -155,54 +155,59 @@ struct ARDrawingView: UIViewRepresentable {
             }
         }
 
+        private func beginStroke() {
+            guard let arView else { return }
+            let anchor = AnchorEntity(world: .zero)
+            anchor.name = "stroke-preview-\(completedStrokes)"
+            previewAnchor = anchor
+            previewHasSegment = false
+            arView.scene.addAnchor(anchor)
+        }
+
+        // Draw each segment as soon as a new tracked fingertip position arrives.
+        // The preview and the finished stroke use the same world-space anchor,
+        // so releasing the pinch does not rebuild or move the geometry.
+        private func addPreviewSegment(from start: SIMD3<Float>, to end: SIMD3<Float>) {
+            guard let anchor = previewAnchor else { return }
+            let delta = end - start
+            let length = simd_length(delta)
+            guard length > 0.001 else { return }
+
+            let mesh = MeshResource.generateCylinder(height: length, radius: 0.004)
+            let segment = ModelEntity(
+                mesh: mesh,
+                materials: [SimpleMaterial(color: .cyan, isMetallic: true)]
+            )
+            segment.position = (start + end) / 2
+            segment.orientation = simd_quatf(
+                from: SIMD3<Float>(0, 1, 0),
+                to: simd_normalize(delta)
+            )
+            anchor.addChild(segment)
+            previewHasSegment = true
+        }
+
         private func finishStroke() {
-            guard let arView, activePoints.count >= 2 else {
-                activePoints = []
-                lastPoint = nil
+            guard let arView, let anchor = previewAnchor else {
+                resetActiveStroke()
                 return
             }
 
-            let anchor = AnchorEntity(world: .zero)
-            anchor.name = "stroke-\(completedStrokes)"
-            anchor.addChild(makeStrokeEntity(points: activePoints, radius: 0.004))
-            arView.scene.addAnchor(anchor)
+            if previewHasSegment {
+                anchor.name = "stroke-\(completedStrokes)"
+                completedStrokes += 1
+                strokeCountChanged?(completedStrokes)
+            } else {
+                arView.scene.removeAnchor(anchor)
+            }
 
-            completedStrokes += 1
-            strokeCountChanged?(completedStrokes)
-            activePoints = []
-            lastPoint = nil
+            resetActiveStroke()
         }
 
-        private func makeStrokeEntity(
-            points: [SIMD3<Float>],
-            radius: Float
-        ) -> Entity {
-            let root = Entity()
-
-            guard points.count >= 2 else { return root }
-            for index in 1..<points.count {
-                let start = points[index - 1]
-                let end = points[index]
-                let delta = end - start
-                let length = simd_length(delta)
-                guard length > 0.001 else { continue }
-
-                let cylinder = MeshResource.generateCylinder(
-                    height: length,
-                    radius: radius
-                )
-                let segment = ModelEntity(
-                    mesh: cylinder,
-                    materials: [SimpleMaterial(color: .cyan, isMetallic: true)]
-                )
-                segment.position = (start + end) / 2
-                segment.orientation = simd_quatf(
-                    from: SIMD3<Float>(0, 1, 0),
-                    to: simd_normalize(delta)
-                )
-                root.addChild(segment)
-            }
-            return root
+        private func resetActiveStroke() {
+            previewAnchor = nil
+            previewHasSegment = false
+            lastPoint = nil
         }
     }
 }
