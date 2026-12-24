@@ -42,16 +42,22 @@ function processHands(){
  }else if(drawing)finishStroke();
 }
 async function start(){
+ $('startBtn').disabled=true;$('status').textContent='ПРОВЕРКА КАМЕРЫ…';
  try{
-  $('startBtn').disabled=true;$('status').textContent='ЗАГРУЗКА МОДЕЛИ РУКИ…';
-  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480}},audio:false});
-  video.srcObject=stream;await video.play();video.style.display='block';
+  if(!window.isSecureContext)throw new Error('Соединение не защищено. Открой сайт по HTTPS.');
+  if(!navigator.mediaDevices?.getUserMedia)throw new Error('Браузер не предоставляет доступ к камере. Открой сайт в Safari или Chrome.');
+  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'user'},width:{ideal:640},height:{ideal:480}},audio:false});
+  video.srcObject=stream;video.muted=true;video.playsInline=true;video.style.display='block';
+  await video.play();
+  $('status').textContent='КАМЕРА РАБОТАЕТ · ЗАГРУЗКА РАСПОЗНАВАНИЯ…';$('camBadge').textContent='VIDEO ACTIVE';
   const vision=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm');
-  handLandmarker=await HandLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:'GPU'},runningMode:'VIDEO',numHands:1});
-  $('status').textContent='КАМЕРА АКТИВНА';$('camBadge').textContent='HAND TRACKING ACTIVE';$('startBtn').textContent='Камера включена';$('viewBtn').disabled=false;
+  const model='https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+  try{handLandmarker=await HandLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:model,delegate:'GPU'},runningMode:'VIDEO',numHands:1});}
+  catch(gpuError){console.warn('GPU delegate failed; trying CPU',gpuError);handLandmarker=await HandLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:model,delegate:'CPU'},runningMode:'VIDEO',numHands:1});}
+  $('status').textContent='КАМЕРА И РАСПОЗНАВАНИЕ АКТИВНЫ';$('camBadge').textContent='HAND TRACKING ACTIVE';$('startBtn').textContent='Камера включена';$('viewBtn').disabled=false;
   $('stageHint').style.display='none';$('modeLabel').textContent='AIR DRAW MODE';
-  const loop=()=>{if(video.srcObject){processHands();requestAnimationFrame(loop)}};loop();
- }catch(e){console.error(e);$('status').textContent='НЕ УДАЛОСЬ ЗАПУСТИТЬ';$('startBtn').disabled=false;$('startBtn').textContent='Повторить запуск';alert('Не получилось запустить камеру или загрузить модель руки. Проверь разрешение камеры и открой сайт по HTTPS. Детали: '+e.message)}
+  const loop=()=>{if(video.srcObject){try{processHands()}catch(err){console.error(err);$('camBadge').textContent='TRACKING ERROR'}requestAnimationFrame(loop)}};loop();
+ }catch(e){console.error(e);$('status').textContent='ОШИБКА: '+(e.name||'START')+' — '+e.message;$('camBadge').textContent='CAMERA ERROR';$('startBtn').disabled=false;$('startBtn').textContent='Повторить запуск';alert('AR AIR DRAW 360: '+(e.name||'Ошибка')+'\n'+e.message+'\n\nПроверь разрешение камеры для этого сайта.');}
 }
 $('startBtn').addEventListener('click',start);
 $('viewBtn').addEventListener('click',()=>{viewMode=!viewMode;if(drawing)finishStroke();orbit.enabled=viewMode;$('viewBtn').textContent=viewMode?'Вернуться к рисованию':'Режим осмотра 3D';$('modeLabel').textContent=viewMode?'3D VIEW MODE':'AIR DRAW MODE';$('camBadge').textContent=viewMode?'DRAG TO ROTATE':'PINCH TO DRAW'});
