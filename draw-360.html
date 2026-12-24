@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#090914">
+<title>AR AIR DRAW 360 — рисование в пространстве</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#080811;color:#fff;font:15px -apple-system,BlinkMacSystemFont,sans-serif}
+#stage{position:fixed;inset:0;overflow:hidden;background:#080811}
+#stage video{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important}
+#stage canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#top{position:absolute;z-index:5;top:calc(env(safe-area-inset-top) + 10px);left:12px;right:12px;padding:12px 14px;border:1px solid #ffffff26;border-radius:16px;background:#100d20d9;backdrop-filter:blur(12px)}
+h1{font-size:16px;margin:0 0 6px}#status{font-weight:700;color:#a98bff}#diag{font-size:12px;color:#c8c1d8;margin-top:5px;line-height:1.35}
+#bottom{position:absolute;z-index:6;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom) + 12px);display:flex;gap:8px;flex-wrap:wrap;justify-content:center;padding:10px;border:1px solid #ffffff26;border-radius:16px;background:#100d20e8;backdrop-filter:blur(12px)}
+button{border:0;border-radius:12px;padding:12px 15px;background:#8e62ed;color:white;font-weight:700;font-size:14px}
+button.secondary{background:#302a40}button:disabled{opacity:.5}
+label{display:flex;align-items:center;gap:7px;font-size:13px;color:#ddd}
+#start{position:absolute;z-index:10;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:28px;background:#090914f2}
+#start h2{font-size:25px;margin:0 0 10px}#start p{max-width:340px;color:#d0c9dc;line-height:1.5}
+#message{position:absolute;z-index:8;left:16px;right:16px;top:38%;text-align:center;color:#fff;text-shadow:0 2px 8px #000;font-weight:700;pointer-events:none}
+#cursor{position:absolute;z-index:4;width:18px;height:18px;border:2px solid #fff;border-radius:50%;transform:translate(-50%,-50%);box-shadow:0 0 0 5px #9b6cff66;pointer-events:none}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main id="stage">
+ <div id="top"><h1>AR AIR DRAW 360 · AIR DRAW</h1><div id="status">Ожидание запуска</div><div id="diag">Зажми большой и указательный пальцы — рисуй. Разомкни — закрепи линию в комнате.</div></div>
+ <div id="cursor" hidden></div><div id="message"></div>
+ <section id="start"><h2>Рисуем в пространстве</h2><p>Наведи заднюю камеру на комнату с деталями. Покажи руку и соедини большой и указательный пальцы. Отпусти — штрих закрепится, и его можно будет обходить телефоном.</p><p>Для проверки двигайся плавно и не направляй камеру на пустую стену.</p><button id="go">Включить камеру и рисование</button><div id="error" style="color:#ff9b9b;margin-top:12px;max-width:340px"></div></section>
+ <div id="bottom"><label>Цвет <input id="colour" type="color" value="#9b6cff"></label><button class="secondary" id="undo">Отменить</button><button class="secondary" id="clear">Очистить</button><button class="secondary" id="hideHelp">Скрыть подсказку</button></div>
+</main>
+<script type="module">
+import * as THREE from 'three';
+import { ARSession } from 'https://cdn.jsdelivr.net/gh/FunwayHQ/quar_engine@21190775bbf93c299a00e43bee28d15ea2396aec/docs/assets/quar-sdk.js';
+const $=id=>document.getElementById(id);
+const stage=$('stage'), status=$('status'), diag=$('diag'), error=$('error'), cursor=$('cursor');
+const renderer=new THREE.WebGLRenderer({alpha:true,antialias:true,precision:'mediump'});
+renderer.setPixelRatio(Math.min(devicePixelRatio||1,1.5));
+renderer.setClearColor(0x000000,0);
+const scene=new THREE.Scene();
+const camera=new THREE.PerspectiveCamera(70,1,.01,100);
+scene.add(new THREE.HemisphereLight(0xffffff,0x554477,1.8));
+const light=new THREE.DirectionalLight(0xffffff,1.1);light.position.set(2,4,3);scene.add(light);
+stage.appendChild(renderer.domElement);
+let session=null, video=null, handTracker=null, handModule=null, lastVideoTime=-1;
+let pinched=false, pinchCandidate=0, activeStroke=null, cursorAt=null, frameCounter=0;
+const strokes=[];
+const DEPTH=.85;
+function resize(){const w=stage.clientWidth,h=stage.clientHeight;if(!w||!h)return;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix()}
+new ResizeObserver(resize).observe(stage);resize();
+function setStatus(text,good=false){status.textContent=text;status.style.color=good?'#8dffbf':'#ffd27a'}
+function screenPoint(lm){
+ const vw=video.videoWidth,vh=video.videoHeight,w=stage.clientWidth,h=stage.clientHeight;
+ const scale=Math.max(w/vw,h/vh), ox=(w-vw*scale)/2, oy=(h-vh*scale)/2;
+ return {x:lm.x*vw*scale+ox,y:lm.y*vh*scale+oy};
+}
+function worldPoint(x,y){
+ const w=stage.clientWidth,h=stage.clientHeight;
+ const ndcX=x/w*2-1,ndcY=1-y/h*2;
+ const p=new THREE.Vector3(ndcX,ndcY,.5).unproject(camera);
+ const dir=p.sub(camera.position).normalize();
+ return camera.position.clone().addScaledVector(dir,DEPTH);
+}
+function startStroke(point){
+ const group=new THREE.Group();group.position.copy(point);
+ const material=new THREE.MeshStandardMaterial({color:$('colour').value,roughness:.42,metalness:.05});
+ const previewGeometry=new THREE.BufferGeometry();
+ const positions=new Float32Array(3000*3);
+ previewGeometry.setAttribute('position',new THREE.BufferAttribute(positions,3).setUsage(THREE.DynamicDrawUsage));
+ previewGeometry.setDrawRange(0,0);
+ const previewMaterial=new THREE.LineBasicMaterial({color:$('colour').value,transparent:true,opacity:.98});
+ const preview=new THREE.Line(previewGeometry,previewMaterial);preview.frustumCulled=false;group.add(preview);scene.add(group);
+ activeStroke={group,material,previewGeometry,previewMaterial,preview,positions,count:0,points:[],last:null};
+ addStrokePoint(point);
+}
+function addStrokePoint(world){
+ if(!activeStroke)startStroke(world);
+ const s=activeStroke, local=s.group.worldToLocal(world.clone());
+ if(s.last&&s.last.distanceTo(local)<.012)return;
+ s.points.push(local.clone());s.last=local.clone();
+ const i=s.count*3;if(i+2>=s.positions.length)return;
+ s.positions[i]=local.x;s.positions[i+1]=local.y;s.positions[i+2]=local.z;s.count++;
+ s.previewGeometry.attributes.position.needsUpdate=true;s.previewGeometry.setDrawRange(0,s.count);
+}
+function finishStroke(){
+ if(!activeStroke)return;
+ const s=activeStroke;activeStroke=null;
+ s.group.remove(s.preview);s.previewGeometry.dispose();s.previewMaterial.dispose();
+ if(s.points.length>2){
+  const curve=new THREE.CatmullRomCurve3(s.points);
+  const tube=new THREE.Mesh(new THREE.TubeGeometry(curve,Math.max(12,s.points.length*3),.008,7,false),s.material);
+  s.group.add(tube);
+ }else if(s.points.length===2){
+  const g=new THREE.BufferGeometry().setFromPoints(s.points);
+  s.group.add(new THREE.Line(g,new THREE.LineBasicMaterial({color:$('colour').value,linewidth:3})));
+ }else{
+  s.group.add(new THREE.Mesh(new THREE.SphereGeometry(.012,10,8),s.material));
+ }
+ const anchored=session?.hold(s.group)??false;
+ strokes.push(s.group);
+ setStatus(anchored?'Штрих закреплён в комнате':'Штрих готов, но привязка не подтвердилась',anchored);
+}
+function stopPinch(){pinched=false;pinchCandidate=0;finishStroke();cursor.hidden=true}
+function detect(){
+ if(!video||!handTracker||video.readyState<2||video.currentTime===lastVideoTime)return;
+ lastVideoTime=video.currentTime;
+ const result=handTracker.detectForVideo(video,performance.now());
+ const lm=result?.landmarks?.[0];
+ if(!lm){if(pinched)stopPinch();cursor.hidden=true;return}
+ const mid={x:(lm[4].x+lm[8].x)/2,y:(lm[4].y+lm[8].y)/2};
+ const screen=screenPoint(mid);
+ cursor.hidden=false;cursor.style.left=screen.x+'px';cursor.style.top=screen.y+'px';
+ const size=Math.hypot(lm[5].x-lm[17].x,lm[5].y-lm[17].y)||.01;
+ const pinch=Math.hypot(lm[4].x-lm[8].x,lm[4].y-lm[8].y)/size;
+ const wants=pinched?pinch<.48:pinch<.30;
+ if(wants!==pinched){pinchCandidate++;if(pinchCandidate>=2){pinched=wants;pinchCandidate=0;if(!pinched)finishStroke();}}
+ else pinchCandidate=0;
+ cursor.style.borderColor=pinched?'#9b6cff':'#fff';
+ cursor.style.boxShadow=pinched?'0 0 0 7px #9b6cff88':'0 0 0 5px #9b6cff66';
+ if(pinched){addStrokePoint(worldPoint(screen.x,screen.y));setStatus('РИСУЮ — разомкни пальцы, чтобы закрепить',true)}
+ else setStatus('Рука найдена · соедини пальцы, чтобы рисовать',true);
+}
+function updateFrame(){
+ frameCounter++;
+ try{detect()}catch(e){console.error(e);setStatus('Ошибка распознавания руки')}
+ if(frameCounter%15===0&&session?.details){
+  const d=session.details;
+  diag.textContent='Трекинг: '+session.tracking+' · опорные точки карты: '+(d.mapPoints??'?')+' · gyro: '+(d.gyro??'?')+' · камера: '+(d.videoSize?.width??'?')+'×'+(d.videoSize?.height??'?');
+ }
+}
+$('go').addEventListener('click',async()=>{
+ $('go').disabled=true;error.textContent='';
+ try{
+  const engine=await import('https://cdn.jsdelivr.net/gh/FunwayHQ/quar_engine@21190775bbf93c299a00e43bee28d15ea2396aec/docs/pkg/quar_engine.js');
+  await engine.default();
+  session=await ARSession.create({renderer,scene,camera,stage,engine:async()=>engine,prefer:'engine',engineThread:'page',processingSize:640,cameraSize:1280,fieldOfView:70});
+  session.onFrame(updateFrame);
+  session.onError(e=>{error.textContent=e.message;setStatus('Ошибка AR')});
+  await session.start();
+  video=stage.querySelector('video');
+  if(!video)throw new Error('Камера запустилась, но видеопоток не найден.');
+  handModule=await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+  const files=await handModule.FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+  const model='https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+  handTracker=await handModule.HandLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:model,delegate:'GPU'},runningMode:'VIDEO',numHands:1}).catch(()=>handModule.HandLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:model,delegate:'CPU'},runningMode:'VIDEO',numHands:1}));
+  $('start').hidden=true;setStatus('КАМЕРА И AR ЗАПУЩЕНЫ · покажи руку',true);
+ }catch(e){console.error(e);error.textContent=e.message||String(e);$('go').disabled=false;if(session)await session.end().catch(()=>{});}
+});
+$('undo').addEventListener('click',()=>{stopPinch();const g=strokes.pop();if(g){session?.release(g);scene.remove(g);g.traverse(o=>{o.geometry?.dispose();if(o.material){(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose())}})}});
+$('clear').addEventListener('click',()=>{stopPinch();while(strokes.length){const g=strokes.pop();session?.release(g);scene.remove(g);g.traverse(o=>{o.geometry?.dispose();if(o.material){(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose())}})}});
+$('hideHelp').addEventListener('click',()=>{$('top').hidden=!$('top').hidden});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stopPinch()});
+window.addEventListener('pagehide',()=>{stopPinch();session?.end();handTracker?.close()});
+</script>
+</body></html>
