@@ -47,7 +47,17 @@ stage.appendChild(renderer.domElement);
 let session=null, video=null, handTracker=null, handModule=null, lastVideoTime=-1;
 let pinched=false, pinchCandidate=0, activeStroke=null, frameCounter=0;
 const strokes=[];
-const DEPTH=.85;
+const raycaster=new THREE.Raycaster();
+const drawPlane=new THREE.Plane();
+let drawPlaneReady=false;
+function prepareDrawingPlane(){
+ camera.updateMatrixWorld(true);
+ const normal=new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion).normalize();
+ const origin=camera.position.clone().addScaledVector(normal,1.15);
+ drawPlane.setFromNormalAndCoplanarPoint(normal,origin);
+ drawPlaneReady=true;
+}
+
 function resize(){const w=stage.clientWidth,h=stage.clientHeight;if(!w||!h)return;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix()}
 new ResizeObserver(resize).observe(stage);resize();
 function setStatus(text,good=false){status.textContent=text;status.style.color=good?'#8dffbf':'#ffd27a'}
@@ -57,11 +67,11 @@ function screenPoint(lm){
  return {x:lm.x*vw*scale+ox,y:lm.y*vh*scale+oy};
 }
 function worldPoint(x,y){
- const w=stage.clientWidth,h=stage.clientHeight;
- const ndcX=x/w*2-1,ndcY=1-y/h*2;
- const p=new THREE.Vector3(ndcX,ndcY,.5).unproject(camera);
- const dir=p.sub(camera.position).normalize();
- return camera.position.clone().addScaledVector(dir,DEPTH);
+ if(!drawPlaneReady)return null;
+ camera.updateMatrixWorld(true);
+ const ndc=new THREE.Vector2(x/stage.clientWidth*2-1,1-y/stage.clientHeight*2);
+ raycaster.setFromCamera(ndc,camera);
+ return raycaster.ray.intersectPlane(drawPlane,new THREE.Vector3());
 }
 function startStroke(point){
  const group=new THREE.Group();group.position.copy(point);
@@ -78,7 +88,11 @@ function startStroke(point){
 function addStrokePoint(world){
  if(!activeStroke)startStroke(world);
  const s=activeStroke, local=s.group.worldToLocal(world.clone());
- if(s.last&&s.last.distanceTo(local)<.012)return;
+ if(s.last){
+  const distance=s.last.distanceTo(local);
+  if(distance<.008)return;
+  if(distance>.22)return;
+ }
  s.points.push(local.clone());s.last=local.clone();
  const i=s.count*3;if(i+2>=s.positions.length)return;
  s.positions[i]=local.x;s.positions[i+1]=local.y;s.positions[i+2]=local.z;s.count++;
@@ -115,7 +129,7 @@ function detect(){
  const size=Math.hypot(lm[5].x-lm[17].x,lm[5].y-lm[17].y)||.01;
  const pinch=Math.hypot(lm[4].x-lm[8].x,lm[4].y-lm[8].y)/size;
  const wants=pinched?pinch<.48:pinch<.30;
- if(wants!==pinched){pinchCandidate++;if(pinchCandidate>=2){pinched=wants;pinchCandidate=0;if(!pinched)finishStroke();}}
+ if(wants!==pinched){pinchCandidate++;if(pinchCandidate>=2){pinched=wants;pinchCandidate=0;if(pinched)prepareDrawingPlane();else{drawPlaneReady=false;finishStroke();}}}
  else pinchCandidate=0;
  cursor.style.borderColor=pinched?'#9b6cff':'#fff';
  cursor.style.boxShadow=pinched?'0 0 0 7px #9b6cff88':'0 0 0 5px #9b6cff66';
