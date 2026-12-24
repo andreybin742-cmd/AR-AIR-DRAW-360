@@ -1,5 +1,10 @@
 name: iOS build check
 
+# Keep only the newest iOS build queued for this branch.
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     paths:
