@@ -46,6 +46,7 @@ const light=new THREE.DirectionalLight(0xffffff,1.1);light.position.set(2,4,3);s
 stage.appendChild(renderer.domElement);
 let session=null, video=null, handTracker=null, handModule=null, lastVideoTime=-1;
 let pinched=false, pinchCandidate=0, activeStroke=null, frameCounter=0;
+let smoothedHand=null, smoothedPinch=null, lastHandAt=0, lastDrawPoint=null;
 const strokes=[];
 const raycaster=new THREE.Raycaster();
 const drawPlane=new THREE.Plane();
@@ -71,7 +72,7 @@ function screenPoint(lm){
 }
 function worldPoint(x,y){
  if(!drawPlaneReady)return null;
- camera.updateMatrixWorld(true);
+ camera.updateWorldMatrix(true,false);
  const ndc=new THREE.Vector2(x/stage.clientWidth*2-1,1-y/stage.clientHeight*2);
  raycaster.setFromCamera(ndc,camera);
  return raycaster.ray.intersectPlane(drawPlane,new THREE.Vector3());
@@ -93,8 +94,8 @@ function addStrokePoint(world){
  const s=activeStroke, local=s.group.worldToLocal(world.clone());
  if(s.last){
   const distance=s.last.distanceTo(local);
-  if(distance<.008)return;
-  if(distance>.22)return;
+  if(distance<.004)return;
+  if(distance>.16)return;
  }
  s.points.push(local.clone());s.last=local.clone();
  const i=s.count*3;if(i+2>=s.positions.length)return;
@@ -106,7 +107,7 @@ function finishStroke(){
  const s=activeStroke;activeStroke=null;
  s.group.remove(s.preview);s.previewGeometry.dispose();s.previewMaterial.dispose();
  if(s.points.length>2){
-  const curve=new THREE.CatmullRomCurve3(s.points);
+  const curve=new THREE.CatmullRomCurve3(s.points,false,'centripetal',0.35);
   const tube=new THREE.Mesh(new THREE.TubeGeometry(curve,Math.max(12,s.points.length*3),.008,7,false),s.material);
   s.group.add(tube);
  }else if(s.points.length===2){
@@ -115,36 +116,53 @@ function finishStroke(){
  }else{
   s.group.add(new THREE.Mesh(new THREE.SphereGeometry(.012,10,8),s.material));
  }
- const anchored=session?.hold(s.group)??false;
+ const anchored=!!session?.hold(s.group);
  strokes.push(s.group);
  setStatus(anchored?'Штрих закреплён в комнате':'Штрих готов, но привязка не подтвердилась',anchored);
 }
-function stopPinch(){pinched=false;pinchCandidate=0;finishStroke();cursor.hidden=true}
+function stopPinch(){pinched=false;pinchCandidate=0;finishStroke();cursor.hidden=true;lastDrawPoint=null;}
 function detect(){
  if(!video||!handTracker||video.readyState<2||video.currentTime===lastVideoTime)return;
  lastVideoTime=video.currentTime;
  const result=handTracker.detectForVideo(video,performance.now());
  const lm=result?.landmarks?.[0];
- if(!lm){if(pinched)stopPinch();cursor.hidden=true;return}
+ if(!lm){if(pinched)stopPinch();cursor.hidden=true;smoothedHand=null;smoothedPinch=null;lastHandAt=0;return}
+ const now=performance.now(), dt=lastHandAt?Math.max(1,now-lastHandAt):33;
  const mid={x:(lm[4].x+lm[8].x)/2,y:(lm[4].y+lm[8].y)/2};
- const screen=screenPoint(mid);
+ const rawScreen=screenPoint(mid);
+ if(!smoothedHand)smoothedHand={...rawScreen};
+ const screenSpeed=Math.hypot(rawScreen.x-smoothedHand.x,rawScreen.y-smoothedHand.y)/dt;
+ const handAlpha=Math.max(.24,Math.min(.78,.24+screenSpeed*.9));
+ smoothedHand.x+=(rawScreen.x-smoothedHand.x)*handAlpha;
+ smoothedHand.y+=(rawScreen.y-smoothedHand.y)*handAlpha;
+ const screen=smoothedHand;lastHandAt=now;
  cursor.hidden=false;cursor.style.left=screen.x+'px';cursor.style.top=screen.y+'px';
  const size=Math.hypot(lm[5].x-lm[17].x,lm[5].y-lm[17].y)||.01;
- const pinch=Math.hypot(lm[4].x-lm[8].x,lm[4].y-lm[8].y)/size;
- const wants=pinched?pinch<.48:pinch<.30;
+ const rawPinch=Math.hypot(lm[4].x-lm[8].x,lm[4].y-lm[8].y)/size;
+ smoothedPinch=smoothedPinch==null?rawPinch:smoothedPinch*.55+rawPinch*.45;
+ const pinch=smoothedPinch;
+ const wants=pinched?pinch<.52:pinch<.31;
  if(wants!==pinched){pinchCandidate++;if(pinchCandidate>=2){pinched=wants;pinchCandidate=0;if(pinched)prepareDrawingPlane();else{drawPlaneReady=false;finishStroke();}}}
  else pinchCandidate=0;
  cursor.style.borderColor=pinched?'#9b6cff':'#fff';
  cursor.style.boxShadow=pinched?'0 0 0 7px #9b6cff88':'0 0 0 5px #9b6cff66';
- if(pinched){const point=worldPoint(screen.x,screen.y);if(point)addStrokePoint(point);setStatus('РИСУЮ — разомкни пальцы, чтобы закрепить',true)}
+ if(pinched){
+  if(session?.tracking==='lost'){setStatus('Трекинг потерян — медленно наведи камеру на детали комнаты',false);return}
+  const point=worldPoint(screen.x,screen.y);
+  if(point){
+   if(lastDrawPoint){const jump=lastDrawPoint.distanceTo(point);if(jump<.20){addStrokePoint(point);lastDrawPoint.copy(point)} }
+   else{addStrokePoint(point);lastDrawPoint=point.clone()}
+  }
+  setStatus('РИСУЮ — разомкни пальцы, чтобы закрепить',true)
+ }
  else setStatus('Рука найдена · соедини пальцы, чтобы рисовать',true);
 }
 function updateFrame(){
  frameCounter++;
  try{detect()}catch(e){console.error(e);setStatus('Ошибка распознавания руки')}
  if(frameCounter%15===0&&session?.details){
-  const d=session.details;
-  diag.textContent='Трекинг: '+session.tracking+' · опорные точки карты: '+(d.mapPoints??'?')+' · gyro: '+(d.gyro??'?')+' · камера: '+(d.videoSize?.width??'?')+'×'+(d.videoSize?.height??'?');
+  const d=session.details();
+  diag.textContent='Трекинг: '+session.tracking+' · точки карты: '+(d.mapPoints??'?')+' · FPS: '+(d.fps??'?')+' · gyro: '+(d.gyro??'?')+' · масштаб: '+(d.scale??'?');
  }
 }
 $('go').addEventListener('click',async()=>{
