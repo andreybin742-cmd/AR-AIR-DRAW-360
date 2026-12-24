@@ -42,6 +42,8 @@ struct ARDrawingView: UIViewRepresentable {
         private var previewAnchor: AnchorEntity?
         private var previewHasSegment = false
         private var completedStrokes = 0
+        private var strokePlanePoint: SIMD3<Float>?
+        private var strokePlaneNormal: SIMD3<Float>?
 
         func attach(view: ARView) { arView = view }
 
@@ -79,7 +81,7 @@ struct ARDrawingView: UIViewRepresentable {
                           thumb.confidence > 0.35,
                           index.confidence > 0.35 else {
                         DispatchQueue.main.async {
-                            self.updateGesture(pinching: false, screenPoint: nil, featurePoints: [], frame: frame)
+                            self.updateGesture(pinching: false, screenPoint: nil, frame: frame)
                         }
                         return
                     }
@@ -94,7 +96,6 @@ struct ARDrawingView: UIViewRepresentable {
                         self.updateGesture(
                             pinching: pinchDistance < 0.065,
                             screenPoint: point,
-                            featurePoints: frame.rawFeaturePoints?.points ?? [],
                             frame: frame
                         )
                     }
@@ -109,7 +110,6 @@ struct ARDrawingView: UIViewRepresentable {
         private func updateGesture(
             pinching: Bool,
             screenPoint: CGPoint?,
-            featurePoints: [SIMD3<Float>],
             frame: ARFrame
         ) {
             guard let arView else { return }
@@ -141,33 +141,49 @@ struct ARDrawingView: UIViewRepresentable {
                     return
                 }
 
-                // Prefer a depth estimate from ARKit's world feature cloud.
-                // This helps avoid snapping every stroke directly onto a wall
-                // or floor. It is still approximate: RGB feature points do not
-                // reveal the actual fingertip depth like LiDAR would.
-                let worldPoint: SIMD3<Float>
-                if let featurePoint = featureCloudPosition(
-                    from: viewPoint,
-                    featurePoints: featurePoints,
-                    in: arView
-                ) {
-                    worldPoint = featurePoint
-                } else if let hit = arView.raycast(
-                    from: viewPoint,
-                    allowing: .estimatedPlane,
-                    alignment: .any
-                ).first {
-                    // Surface fallback keeps drawing usable in low-texture scenes.
-                    let transform = hit.worldTransform
-                    worldPoint = SIMD3<Float>(
-                        transform.columns.3.x,
-                        transform.columns.3.y,
-                        transform.columns.3.z
-                    )
-                } else {
-                    statusChanged?("Наведите камеру на хорошо освещённую, текстурную область")
+                // Use a fixed world-space drawing plane for this stroke.
+                // iPhone 12 has no LiDAR, so a single RGB camera cannot measure
+                // the fingertip's true depth. Intersecting each camera ray with
+                // one plane created at pinch start gives stable room coordinates:
+                // the completed stroke stays in the same place as the phone moves.
+                guard let ray = arView.ray(through: viewPoint) else {
+                    statusChanged?("Не удалось построить луч камеры")
                     return
                 }
+
+                if !isPinching {
+                    let cameraTransform = frame.camera.transform
+                    let cameraPosition = SIMD3<Float>(
+                        cameraTransform.columns.3.x,
+                        cameraTransform.columns.3.y,
+                        cameraTransform.columns.3.z
+                    )
+                    let cameraForward = -simd_normalize(SIMD3<Float>(
+                        cameraTransform.columns.2.x,
+                        cameraTransform.columns.2.y,
+                        cameraTransform.columns.2.z
+                    ))
+                    strokePlaneNormal = cameraForward
+                    strokePlanePoint = cameraPosition + cameraForward * 0.70
+                }
+
+                guard let planePoint = strokePlanePoint,
+                      let planeNormal = strokePlaneNormal else {
+                    statusChanged?("Не удалось создать плоскость рисования")
+                    return
+                }
+
+                let denominator = simd_dot(ray.direction, planeNormal)
+                guard abs(denominator) > 0.0001 else {
+                    statusChanged?("Немного поверните телефон к рисунку")
+                    return
+                }
+                let distance = simd_dot(planePoint - ray.origin, planeNormal) / denominator
+                guard distance > 0, distance < 5 else {
+                    statusChanged?("Наведите камеру на область перед собой")
+                    return
+                }
+                let worldPoint = ray.origin + ray.direction * distance
 
                 if !isPinching {
                     beginStroke()
@@ -241,7 +257,7 @@ struct ARDrawingView: UIViewRepresentable {
             arView.scene.addAnchor(anchor)
         }
 
-        // Draw each segment as soon as a new tracked fingertip position arrives.
+        // Draw each segment in world coordinates on the stroke plane.
         // The preview and the finished stroke use the same world-space anchor,
         // so releasing the pinch does not rebuild or move the geometry.
         private func addPreviewSegment(from start: SIMD3<Float>, to end: SIMD3<Float>) {
@@ -289,6 +305,8 @@ struct ARDrawingView: UIViewRepresentable {
             previewAnchor = nil
             previewHasSegment = false
             lastPoint = nil
+            strokePlanePoint = nil
+            strokePlaneNormal = nil
         }
     }
 }
