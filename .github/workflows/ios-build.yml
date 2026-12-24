@@ -36,3 +36,13 @@ jobs:
           path: ios/build/Build/Products/Debug-iphonesimulator/ARAirDraw360.app
           if-no-files-found: error
           retention-days: 7
+      - name: Build for physical iPhone (unsigned)
+        working-directory: ios
+        run: xcodebuild -project ARAirDraw360.xcodeproj -scheme ARAirDraw360 -destination 'generic/platform=iOS' -derivedDataPath build-device CODE_SIGNING_ALLOWED=NO build
+      - name: Upload unsigned iPhone app
+        uses: actions/upload-artifact@v4
+        with:
+          name: ARAirDraw360-iPhone-unsigned
+          path: ios/build-device/Build/Products/Debug-iphoneos/ARAirDraw360.app
+          if-no-files-found: error
+          retention-days: 7
