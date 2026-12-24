@@ -79,7 +79,7 @@ struct ARDrawingView: UIViewRepresentable {
                           thumb.confidence > 0.35,
                           index.confidence > 0.35 else {
                         DispatchQueue.main.async {
-                            self.updateGesture(pinching: false, screenPoint: nil)
+                            self.updateGesture(pinching: false, screenPoint: nil, featurePoints: [])
                         }
                         return
                     }
@@ -93,7 +93,8 @@ struct ARDrawingView: UIViewRepresentable {
                     DispatchQueue.main.async {
                         self.updateGesture(
                             pinching: pinchDistance < 0.065,
-                            screenPoint: point
+                            screenPoint: point,
+                            featurePoints: frame.rawFeaturePoints?.points ?? []
                         )
                     }
                 } catch {
@@ -104,7 +105,11 @@ struct ARDrawingView: UIViewRepresentable {
             }
         }
 
-        private func updateGesture(pinching: Bool, screenPoint: CGPoint?) {
+        private func updateGesture(
+            pinching: Bool,
+            screenPoint: CGPoint?,
+            featurePoints: [SIMD3<Float>]
+        ) {
             guard let arView else { return }
 
             if pinching, let screenPoint {
@@ -115,21 +120,31 @@ struct ARDrawingView: UIViewRepresentable {
                     y: (1.0 - screenPoint.x) * arView.bounds.height
                 )
 
-                guard let hit = arView.raycast(
+                // Prefer a real/estimated surface hit. If no surface is under
+                // the fingertip, fall back to ARKit's sparse world feature cloud.
+                // This is an approximate depth estimate, not LiDAR-quality depth.
+                let worldPoint: SIMD3<Float>
+                if let hit = arView.raycast(
                     from: viewPoint,
                     allowing: .estimatedPlane,
                     alignment: .any
-                ).first else {
-                    statusChanged?("Наведите палец на найденную поверхность")
+                ).first {
+                    let transform = hit.worldTransform
+                    worldPoint = SIMD3<Float>(
+                        transform.columns.3.x,
+                        transform.columns.3.y,
+                        transform.columns.3.z
+                    )
+                } else if let featurePoint = featureCloudPosition(
+                    from: viewPoint,
+                    featurePoints: featurePoints,
+                    in: arView
+                ) {
+                    worldPoint = featurePoint
+                } else {
+                    statusChanged?("Наведите камеру на текстурную область или поверхность")
                     return
                 }
-
-                let transform = hit.worldTransform
-                let worldPoint = SIMD3<Float>(
-                    transform.columns.3.x,
-                    transform.columns.3.y,
-                    transform.columns.3.z
-                )
 
                 if !isPinching {
                     beginStroke()
@@ -157,6 +172,41 @@ struct ARDrawingView: UIViewRepresentable {
             } else {
                 statusChanged?("Покажите руку задней камере")
             }
+        }
+
+        // Estimate a 3D position from ARKit's sparse feature cloud.
+        // We find the feature point closest to the camera ray, then use its
+        // projection onto that ray as a stable approximate world position.
+        private func featureCloudPosition(
+            from screenPoint: CGPoint,
+            featurePoints: [SIMD3<Float>],
+            in arView: ARView
+        ) -> SIMD3<Float>? {
+            guard !featurePoints.isEmpty,
+                  let ray = arView.ray(through: screenPoint) else { return nil }
+
+            let direction = simd_normalize(ray.direction)
+            var bestPosition: SIMD3<Float>?
+            var bestPerpendicularDistance = Float.greatestFiniteMagnitude
+
+            for feature in featurePoints {
+                let offset = feature - ray.origin
+                let distanceAlongRay = simd_dot(offset, direction)
+                guard distanceAlongRay >= 0.25, distanceAlongRay <= 2.5 else { continue }
+
+                let projectedPoint = ray.origin + direction * distanceAlongRay
+                let perpendicularDistance = simd_distance(feature, projectedPoint)
+
+                // Reject points too far from the fingertip ray.
+                let allowedDistance = max(0.025, distanceAlongRay * 0.025)
+                guard perpendicularDistance < allowedDistance,
+                      perpendicularDistance < bestPerpendicularDistance else { continue }
+
+                bestPerpendicularDistance = perpendicularDistance
+                bestPosition = projectedPoint
+            }
+
+            return bestPosition
         }
 
         private func beginStroke() {
