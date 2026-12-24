@@ -177,7 +177,11 @@ struct ARDrawingView: UIViewRepresentable {
             let length = simd_length(delta)
             guard length > 0.001 else { return }
 
-            let mesh = MeshResource.generateCylinder(height: length, radius: 0.004)
+            // generateCylinder is iOS 18+, while this app targets iOS 16.
+            // A thin box keeps the same world-space segment behavior on iPhone 12.
+            let mesh = MeshResource.generateBox(
+                size: SIMD3<Float>(0.008, length, 0.008)
+            )
             let segment = ModelEntity(
                 mesh: mesh,
                 materials: [SimpleMaterial(color: .cyan, isMetallic: true)]
