@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#090914">
+<title>AR AIR DRAW 360 — проверка SLAM</title>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}
+</script>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#090914;color:#fff;font:15px -apple-system,BlinkMacSystemFont,sans-serif}
+#stage{position:fixed;inset:0;overflow:hidden;background:#090914}
+#scene{position:absolute;inset:0;width:100%;height:100%;display:block}
+#panel{position:absolute;z-index:5;left:14px;right:14px;top:calc(env(safe-area-inset-top) + 12px);padding:14px 16px;border:1px solid #ffffff25;border-radius:18px;background:#100d20dd;backdrop-filter:blur(14px)}
+h1{font-size:17px;margin:0 0 8px}#state{font-weight:700;color:#a98bff}#details{font-size:13px;line-height:1.45;color:#d2cde2;margin-top:8px}
+#start{position:absolute;z-index:10;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:28px;background:#090914ed}
+#start h2{font-size:26px;margin:0 0 12px}#start p{max-width:340px;color:#d2cde2;line-height:1.5}
+button{border:0;border-radius:14px;background:#9b6cff;color:#fff;font-weight:700;font-size:16px;padding:16px 24px;margin-top:14px}
+#hint{position:absolute;z-index:6;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom) + 18px);padding:12px 14px;text-align:center;background:#100d20d9;border:1px solid #ffffff25;border-radius:14px;font-size:13px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main id="stage">
+<canvas id="scene"></canvas>
+<section id="panel">
+<h1>AR AIR DRAW 360 · World Tracking</h1>
+<div>Состояние: <span id="state">Ожидание запуска</span></div>
+<div id="details">Проверяем настоящую фиксацию 3D-объекта в комнате через камеру + гироскоп.</div>
+</section>
+<div id="hint" hidden>Медленно смещай телефон в сторону примерно на полметра, затем обойди куб. Смотри на него с разных углов.</div>
+<section id="start">
+<h2>Проверка пространственного трекинга</h2>
+<p>Это отдельный тест настоящего SLAM в браузере. Он нужен, чтобы проверить, держится ли объект на месте в твоём iPhone 12, прежде чем переносить технологию в рисование пальцами.</p>
+<p>Наведи заднюю камеру на комнату с деталями: мебель, полки, двери. Однотонная стена не подойдёт.</p>
+<button id="go">Включить камеру и AR</button>
+<div id="error" style="color:#ff9b9b;margin-top:12px;max-width:340px"></div>
+</section>
+</main>
+<script type="module">
+import * as THREE from 'three';
+import { ARSession } from 'https://cdn.jsdelivr.net/gh/FunwayHQ/quar_engine@21190775bbf93c299a00e43bee28d15ea2396aec/docs/assets/quar-sdk.js';
+const stage=document.getElementById('stage'), canvas=document.getElementById('scene');
+const state=document.getElementById('state'), details=document.getElementById('details');
+const start=document.getElementById('start'), error=document.getElementById('error');
+const renderer=new THREE.WebGLRenderer({canvas,alpha:true,antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio||1,2));
+const scene=new THREE.Scene();
+const camera=new THREE.PerspectiveCamera(60,1,.01,100);
+scene.add(new THREE.HemisphereLight(0xffffff,0x554477,2));
+const light=new THREE.DirectionalLight(0xffffff,1.3);light.position.set(2,4,3);scene.add(light);
+const cube=new THREE.Mesh(new THREE.BoxGeometry(.22,.22,.22),new THREE.MeshStandardMaterial({color:0x9b6cff,roughness:.4}));
+cube.position.set(0,-.15,-1.5);
+const edges=new THREE.LineSegments(new THREE.EdgesGeometry(cube.geometry),new THREE.LineBasicMaterial({color:0xffffff}));
+cube.add(edges);scene.add(cube);
+let session;
+function resize(){const w=stage.clientWidth,h=stage.clientHeight;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix()}
+new ResizeObserver(resize).observe(stage);resize();
+try{
+ session=await ARSession.create({
+  renderer,scene,camera,stage,
+  engine:async()=>{
+   const engine=await import('https://cdn.jsdelivr.net/gh/FunwayHQ/quar_engine@21190775bbf93c299a00e43bee28d15ea2396aec/docs/pkg/quar_engine.js');
+   await engine.default();
+   return engine;
+  },
+  prefer:'engine',
+  engineThread:'page',
+  processingSize:640,
+  cameraSize:1280
+ });
+ session.onFrame(()=>{
+  const t=session.tracking||'starting';
+  state.textContent=t==='tracking'?'ОТСЛЕЖИВАЕТ КОМНАТУ':t==='limited'?'МАЛО ДЕТАЛЕЙ — ИЩУ ОПОРНЫЕ ТОЧКИ':t==='lost'?'ПОТЕРЯЛ ТРЕКИНГ':'ЗАПУСК';
+  state.style.color=t==='tracking'?'#8dffbf':'#ffd27a';
+  details.textContent='Движок: QUAR SLAM · '+(session.backend||'engine')+' · Масштаб: '+(session.units||'уточняется')+'.';
+ });
+ session.onError(err=>{error.textContent=err.message;start.hidden=false});
+ session.onEnd(()=>{start.hidden=false;state.textContent='Сессия завершена'});
+}catch(e){error.textContent='Не удалось подготовить AR: '+e.message}
+document.getElementById('go').addEventListener('click',async()=>{
+ const btn=document.getElementById('go');btn.disabled=true;error.textContent='';
+ try{await session.start();start.hidden=true;document.getElementById('hint').hidden=false;}
+ catch(e){error.textContent=e.message;btn.disabled=false}
+});
+window.addEventListener('resize',resize);
+</script>
+</body>
+</html>
