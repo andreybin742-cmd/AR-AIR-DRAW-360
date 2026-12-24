@@ -3,6 +3,7 @@ import RealityKit
 import ARKit
 import Vision
 import UIKit
+import simd
 
 struct ARDrawingView: UIViewRepresentable {
     var statusChanged: (String) -> Void
@@ -26,9 +27,7 @@ struct ARDrawingView: UIViewRepresentable {
 
     func updateUIView(_ uiView: ARView, context: Context) {}
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     final class Coordinator: NSObject, ARSessionDelegate {
         weak var arView: ARView?
@@ -36,31 +35,41 @@ struct ARDrawingView: UIViewRepresentable {
         var strokeCountChanged: ((Int) -> Void)?
 
         private let visionQueue = DispatchQueue(label: "ar.airdraw.vision")
+        private let frameLock = NSLock()
         private var isProcessingFrame = false
         private var isPinching = false
         private var activePoints: [SIMD3<Float>] = []
         private var completedStrokes = 0
         private var lastPoint: SIMD3<Float>?
 
-        func attach(view: ARView) {
-            arView = view
-        }
+        func attach(view: ARView) { arView = view }
 
         func session(_ session: ARSession, didUpdate frame: ARFrame) {
-            guard !isProcessingFrame else { return }
+            frameLock.lock()
+            guard !isProcessingFrame else {
+                frameLock.unlock()
+                return
+            }
             isProcessingFrame = true
-            let pixelBuffer = frame.capturedImage
-            let orientation: CGImagePropertyOrientation = .right
+            frameLock.unlock()
 
+            let pixelBuffer = frame.capturedImage
             visionQueue.async { [weak self] in
-                defer { self?.isProcessingFrame = false }
                 guard let self else { return }
+                defer {
+                    self.frameLock.lock()
+                    self.isProcessingFrame = false
+                    self.frameLock.unlock()
+                }
 
                 let request = VNDetectHumanHandPoseRequest()
                 request.maximumHandCount = 1
-                let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer,
-                                                    orientation: orientation,
-                                                    options: [:])
+                let handler = VNImageRequestHandler(
+                    cvPixelBuffer: pixelBuffer,
+                    orientation: .right,
+                    options: [:]
+                )
+
                 do {
                     try handler.perform([request])
                     guard let hand = request.results?.first,
@@ -68,21 +77,28 @@ struct ARDrawingView: UIViewRepresentable {
                           let index = try? hand.recognizedPoint(.indexTip),
                           thumb.confidence > 0.35,
                           index.confidence > 0.35 else {
-                        DispatchQueue.main.async { self.updateGesture(pinching: false, screenPoint: nil) }
+                        DispatchQueue.main.async {
+                            self.updateGesture(pinching: false, screenPoint: nil)
+                        }
                         return
                     }
 
-                    let dx = thumb.location.x - index.location.x
-                    let dy = thumb.location.y - index.location.y
-                    let pinchDistance = hypot(dx, dy)
-                    let pinching = pinchDistance < 0.065
+                    let pinchDistance = hypot(
+                        thumb.location.x - index.location.x,
+                        thumb.location.y - index.location.y
+                    )
                     let point = CGPoint(x: index.location.x, y: index.location.y)
 
                     DispatchQueue.main.async {
-                        self.updateGesture(pinching: pinching, screenPoint: point)
+                        self.updateGesture(
+                            pinching: pinchDistance < 0.065,
+                            screenPoint: point
+                        )
                     }
                 } catch {
-                    DispatchQueue.main.async { self.statusChanged?("Ищу руку в кадре…") }
+                    DispatchQueue.main.async {
+                        self.statusChanged?("Ищу руку в кадре…")
+                    }
                 }
             }
         }
@@ -91,40 +107,45 @@ struct ARDrawingView: UIViewRepresentable {
             guard let arView else { return }
 
             if pinching, let screenPoint {
+                // Vision uses a normalized, bottom-left origin. This portrait mapping
+                // is a first-pass calibration and must be verified on a physical device.
                 let viewPoint = CGPoint(
                     x: (1.0 - screenPoint.y) * arView.bounds.width,
                     y: (1.0 - screenPoint.x) * arView.bounds.height
                 )
 
-                if let result = arView.raycast(from: viewPoint,
-                                               allowing: .estimatedPlane,
-                                               alignment: .any).first {
-                    let matrix = result.worldTransform
-                    let worldPoint = SIMD3<Float>(matrix.columns.3.x,
-                                                  matrix.columns.3.y,
-                                                  matrix.columns.3.z)
-
-                    if !isPinching {
-                        activePoints = []
-                        lastPoint = nil
-                        isPinching = true
-                    }
-
-                    if let lastPoint {
-                        let distance = simd_distance(lastPoint, worldPoint)
-                        if distance > 0.008 {
-                            activePoints.append(worldPoint)
-                            self.lastPoint = worldPoint
-                            renderActiveStroke()
-                        }
-                    } else {
-                        activePoints.append(worldPoint)
-                        lastPoint = worldPoint
-                    }
-                    statusChanged?("Рисую в пространстве")
-                } else {
-                    statusChanged?("Наведите палец на видимую поверхность")
+                guard let hit = arView.raycast(
+                    from: viewPoint,
+                    allowing: .estimatedPlane,
+                    alignment: .any
+                ).first else {
+                    statusChanged?("Наведите палец на найденную поверхность")
+                    return
                 }
+
+                let transform = hit.worldTransform
+                let worldPoint = SIMD3<Float>(
+                    transform.columns.3.x,
+                    transform.columns.3.y,
+                    transform.columns.3.z
+                )
+
+                if !isPinching {
+                    activePoints = []
+                    lastPoint = nil
+                    isPinching = true
+                }
+
+                if let lastPoint {
+                    if simd_distance(lastPoint, worldPoint) > 0.008 {
+                        activePoints.append(worldPoint)
+                        self.lastPoint = worldPoint
+                    }
+                } else {
+                    activePoints.append(worldPoint)
+                    lastPoint = worldPoint
+                }
+                statusChanged?("Рисую — разомкните пальцы для фиксации")
             } else if isPinching {
                 isPinching = false
                 finishStroke()
@@ -134,22 +155,6 @@ struct ARDrawingView: UIViewRepresentable {
             }
         }
 
-        private func renderActiveStroke() {
-            guard activePoints.count >= 2, let arView else { return }
-            // Rebuild the temporary stroke so each point follows the world-space raycast.
-            let points = activePoints
-            let anchor = AnchorEntity(world: .zero)
-            let mesh = makeStrokeMesh(points: points, radius: 0.004)
-            let entity = ModelEntity(mesh: mesh,
-                                     materials: [SimpleMaterial(color: .cyan, isMetallic: true)])
-            anchor.addChild(entity)
-
-            // Keep only one live preview anchor.
-            arView.scene.anchors.removeAll(where: { $0.name == "active-stroke" })
-            anchor.name = "active-stroke"
-            arView.scene.addAnchor(anchor)
-        }
-
         private func finishStroke() {
             guard let arView, activePoints.count >= 2 else {
                 activePoints = []
@@ -157,15 +162,9 @@ struct ARDrawingView: UIViewRepresentable {
                 return
             }
 
-            let points = activePoints
-            arView.scene.anchors.removeAll(where: { $0.name == "active-stroke" })
             let anchor = AnchorEntity(world: .zero)
             anchor.name = "stroke-\(completedStrokes)"
-            let entity = ModelEntity(
-                mesh: makeStrokeMesh(points: points, radius: 0.004),
-                materials: [SimpleMaterial(color: .cyan, isMetallic: true)]
-            )
-            anchor.addChild(entity)
+            anchor.addChild(makeStrokeEntity(points: activePoints, radius: 0.004))
             arView.scene.addAnchor(anchor)
 
             completedStrokes += 1
@@ -174,9 +173,13 @@ struct ARDrawingView: UIViewRepresentable {
             lastPoint = nil
         }
 
-        private func makeStrokeMesh(points: [SIMD3<Float>], radius: Float) -> MeshResource {
-            // A narrow sequence of cylinders gives a robust first-pass 3D line.
-            var entities: [Entity] = []
+        private func makeStrokeEntity(
+            points: [SIMD3<Float>],
+            radius: Float
+        ) -> Entity {
+            let root = Entity()
+
+            guard points.count >= 2 else { return root }
             for index in 1..<points.count {
                 let start = points[index - 1]
                 let end = points[index]
@@ -184,22 +187,22 @@ struct ARDrawingView: UIViewRepresentable {
                 let length = simd_length(delta)
                 guard length > 0.001 else { continue }
 
-                let cylinder = MeshResource.generateCylinder(height: length,
-                                                               radius: radius)
-                let segment = ModelEntity(mesh: cylinder,
-                    materials: [SimpleMaterial(color: .cyan, isMetallic: true)])
+                let cylinder = MeshResource.generateCylinder(
+                    height: length,
+                    radius: radius
+                )
+                let segment = ModelEntity(
+                    mesh: cylinder,
+                    materials: [SimpleMaterial(color: .cyan, isMetallic: true)]
+                )
                 segment.position = (start + end) / 2
-                segment.orientation = simd_quatf(from: SIMD3<Float>(0, 1, 0),
-                                                 to: simd_normalize(delta))
-                entities.append(segment)
+                segment.orientation = simd_quatf(
+                    from: SIMD3<Float>(0, 1, 0),
+                    to: simd_normalize(delta)
+                )
+                root.addChild(segment)
             }
-
-            // Merge segment entities under a single container entity.
-            let root = Entity()
-            entities.forEach { root.addChild($0) }
-            // RealityKit's mesh generator returns a MeshResource; build a fallback sphere
-            // for a single-point stroke. The caller handles short strokes before rendering.
-            return (try? MeshResource.generateBox(size: 0.001)) ?? .generateBox(size: 0.001)
+            return root
         }
     }
 }
