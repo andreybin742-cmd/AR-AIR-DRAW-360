@@ -137,8 +137,12 @@ struct ARDrawingView: UIViewRepresentable {
                 }
 
                 if let lastPoint {
-                    if simd_distance(lastPoint, worldPoint) > 0.008 {
+                    let distance = simd_distance(lastPoint, worldPoint)
+                    if distance > 0.008 && distance < 0.12 {
                         addPreviewSegment(from: lastPoint, to: worldPoint)
+                        self.lastPoint = worldPoint
+                    } else if distance >= 0.12 {
+                        // Do not connect across a tracking jump or a temporarily lost hand.
                         self.lastPoint = worldPoint
                     }
                 } else {
