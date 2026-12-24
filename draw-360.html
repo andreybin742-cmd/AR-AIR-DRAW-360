@@ -44,10 +44,12 @@ const camera=new THREE.PerspectiveCamera(70,1,.01,100);
 scene.add(new THREE.HemisphereLight(0xffffff,0x554477,1.8));
 const light=new THREE.DirectionalLight(0xffffff,1.1);light.position.set(2,4,3);scene.add(light);
 stage.appendChild(renderer.domElement);
-let session=null, video=null, handTracker=null, handModule=null, lastVideoTime=-1;
-let pinched=false, pinchCandidate=0, activeStroke=null, cursorAt=null, frameCounter=0;
+let session=null, video=null, handTracker=null, handModule=null, lastVideoTime=-1, lastHandAt=0;
+let pinched=false, pinchCandidate=0, activeStroke=null, frameCounter=0, smoothScreen=null;
 const strokes=[];
-const DEPTH=.85;
+const raycaster=new THREE.Raycaster();
+const drawPlane=new THREE.Plane();
+let drawPlaneReady=false;
 function resize(){const w=stage.clientWidth,h=stage.clientHeight;if(!w||!h)return;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix()}
 new ResizeObserver(resize).observe(stage);resize();
 function setStatus(text,good=false){status.textContent=text;status.style.color=good?'#8dffbf':'#ffd27a'}
@@ -57,11 +59,19 @@ function screenPoint(lm){
  return {x:lm.x*vw*scale+ox,y:lm.y*vh*scale+oy};
 }
 function worldPoint(x,y){
- const w=stage.clientWidth,h=stage.clientHeight;
- const ndcX=x/w*2-1,ndcY=1-y/h*2;
- const p=new THREE.Vector3(ndcX,ndcY,.5).unproject(camera);
- const dir=p.sub(camera.position).normalize();
- return camera.position.clone().addScaledVector(dir,DEPTH);
+ if(!drawPlaneReady)return null;
+ camera.updateMatrixWorld(true);
+ const ndc=new THREE.Vector2(x/stage.clientWidth*2-1,1-y/stage.clientHeight*2);
+ raycaster.setFromCamera(ndc,camera);
+ return raycaster.ray.intersectPlane(drawPlane,new THREE.Vector3());
+}
+function prepareDrawingPlane(){
+ camera.updateMatrixWorld(true);
+ const normal=new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion).normalize();
+ const origin=camera.position.clone().addScaledVector(normal,1.15);
+ drawPlane.setFromNormalAndCoplanarPoint(normal,origin);
+ drawPlaneReady=true;
+ smoothScreen=null;
 }
 function startStroke(point){
  const group=new THREE.Group();group.position.copy(point);
@@ -71,7 +81,7 @@ function startStroke(point){
  previewGeometry.setAttribute('position',new THREE.BufferAttribute(positions,3).setUsage(THREE.DynamicDrawUsage));
  previewGeometry.setDrawRange(0,0);
  const previewMaterial=new THREE.LineBasicMaterial({color:$('colour').value,transparent:true,opacity:.98});
- const preview=new THREE.Line(previewGeometry,previewMaterial);preview.frustumCulled=false;group.add(preview);scene.add(group);
+ const preview=new THREE.Line(previewGeometry,previewMaterial);preview.frustumCulled=false;group.add(preview);scene.add(group);group.updateMatrixWorld(true);
  activeStroke={group,material,previewGeometry,previewMaterial,preview,positions,count:0,points:[],last:null};
  addStrokePoint(point);
 }
@@ -105,12 +115,20 @@ function finishStroke(){
 function stopPinch(){pinched=false;pinchCandidate=0;finishStroke();cursor.hidden=true}
 function detect(){
  if(!video||!handTracker||video.readyState<2||video.currentTime===lastVideoTime)return;
- lastVideoTime=video.currentTime;
+ const now=performance.now();
+ if(now-lastHandAt<65)return;
+ lastHandAt=now;lastVideoTime=video.currentTime;
  const result=handTracker.detectForVideo(video,performance.now());
  const lm=result?.landmarks?.[0];
  if(!lm){if(pinched)stopPinch();cursor.hidden=true;return}
  const mid={x:(lm[4].x+lm[8].x)/2,y:(lm[4].y+lm[8].y)/2};
- const screen=screenPoint(mid);
+ let screen=screenPoint(mid);
+ if(smoothScreen){
+  const jump=Math.hypot(screen.x-smoothScreen.x,screen.y-smoothScreen.y);
+  if(jump>110){screen={...smoothScreen};}
+  else {const a=jump>24?.48:.30;screen={x:smoothScreen.x+(screen.x-smoothScreen.x)*a,y:smoothScreen.y+(screen.y-smoothScreen.y)*a};}
+ }
+ smoothScreen=screen;
  cursor.hidden=false;cursor.style.left=screen.x+'px';cursor.style.top=screen.y+'px';
  const size=Math.hypot(lm[5].x-lm[17].x,lm[5].y-lm[17].y)||.01;
  const pinch=Math.hypot(lm[4].x-lm[8].x,lm[4].y-lm[8].y)/size;
@@ -119,7 +137,7 @@ function detect(){
  else pinchCandidate=0;
  cursor.style.borderColor=pinched?'#9b6cff':'#fff';
  cursor.style.boxShadow=pinched?'0 0 0 7px #9b6cff88':'0 0 0 5px #9b6cff66';
- if(pinched){addStrokePoint(worldPoint(screen.x,screen.y));setStatus('РИСУЮ — разомкни пальцы, чтобы закрепить',true)}
+ if(pinched){const point=worldPoint(screen.x,screen.y);if(point)addStrokePoint(point);setStatus('РИСУЮ — разомкни пальцы, чтобы закрепить',true)}
  else setStatus('Рука найдена · соедини пальцы, чтобы рисовать',true);
 }
 function updateFrame(){
@@ -135,7 +153,7 @@ $('go').addEventListener('click',async()=>{
  try{
   const engine=await import('https://cdn.jsdelivr.net/gh/FunwayHQ/quar_engine@21190775bbf93c299a00e43bee28d15ea2396aec/docs/pkg/quar_engine.js');
   await engine.default();
-  session=await ARSession.create({renderer,scene,camera,stage,engine:async()=>engine,prefer:'engine',engineThread:'page',processingSize:640,cameraSize:1280,fieldOfView:70});
+  session=await ARSession.create({renderer,scene,camera,stage,engine:async()=>engine,prefer:'engine',backdrop:'frame',processingSize:640,cameraSize:1280,fieldOfView:70});
   session.onFrame(updateFrame);
   session.onError(e=>{error.textContent=e.message;setStatus('Ошибка AR')});
   await session.start();
@@ -145,7 +163,7 @@ $('go').addEventListener('click',async()=>{
   const files=await handModule.FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
   const model='https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
   handTracker=await handModule.HandLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:model,delegate:'GPU'},runningMode:'VIDEO',numHands:1}).catch(()=>handModule.HandLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:model,delegate:'CPU'},runningMode:'VIDEO',numHands:1}));
-  $('start').hidden=true;setStatus('КАМЕРА И AR ЗАПУЩЕНЫ · покажи руку',true);
+  prepareDrawingPlane();$('start').hidden=true;setStatus('КАМЕРА И AR ЗАПУЩЕНЫ · покажи руку',true);
  }catch(e){console.error(e);error.textContent=e.message||String(e);$('go').disabled=false;if(session)await session.end().catch(()=>{});}
 });
 $('undo').addEventListener('click',()=>{stopPinch();const g=strokes.pop();if(g){session?.release(g);scene.remove(g);g.traverse(o=>{o.geometry?.dispose();if(o.material){(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose())}})}});
