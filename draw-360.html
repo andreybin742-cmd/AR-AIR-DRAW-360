@@ -51,9 +51,12 @@ const raycaster=new THREE.Raycaster();
 const drawPlane=new THREE.Plane();
 let drawPlaneReady=false;
 function prepareDrawingPlane(){
- camera.updateMatrixWorld(true);
- const normal=new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion).normalize();
- const origin=camera.position.clone().addScaledVector(normal,1.15);
+ // QUAR may parent the camera under its tracking rig: build the plane in WORLD space.
+ camera.updateWorldMatrix(true,false);
+ const worldPosition=camera.getWorldPosition(new THREE.Vector3());
+ const worldQuaternion=camera.getWorldQuaternion(new THREE.Quaternion());
+ const normal=new THREE.Vector3(0,0,-1).applyQuaternion(worldQuaternion).normalize();
+ const origin=worldPosition.addScaledVector(normal,1.15);
  drawPlane.setFromNormalAndCoplanarPoint(normal,origin);
  drawPlaneReady=true;
 }
