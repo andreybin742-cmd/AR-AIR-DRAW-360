@@ -1,8 +1,7 @@
 name: iOS build check
 
-# Use a fresh concurrency group to bypass any orphaned queued runs.
 concurrency:
-  group: ios-build-v2-${{ github.ref }}
+  group: ios-build-v3-${{ github.ref }}
   cancel-in-progress: true
 
 on:
@@ -21,12 +20,20 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
-      - name: Install XcodeGen
+      - name: Install XcodeGen from official release
         timeout-minutes: 5
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        run: brew install --quiet xcodegen
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/xcodegen" "$RUNNER_TEMP/bin"
+          curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$RUNNER_TEMP/xcodegen.zip"
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
+          BIN="$(find "$RUNNER_TEMP/xcodegen" -type f -name xcodegen -print -quit)"
+          test -n "$BIN"
+          chmod +x "$BIN"
+          cp "$BIN" "$RUNNER_TEMP/bin/xcodegen"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/xcodegen" --version
       - name: Generate Xcode project
         working-directory: ios
         run: xcodegen generate
