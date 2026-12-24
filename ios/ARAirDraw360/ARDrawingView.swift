@@ -79,7 +79,7 @@ struct ARDrawingView: UIViewRepresentable {
                           thumb.confidence > 0.35,
                           index.confidence > 0.35 else {
                         DispatchQueue.main.async {
-                            self.updateGesture(pinching: false, screenPoint: nil, featurePoints: [])
+                            self.updateGesture(pinching: false, screenPoint: nil, featurePoints: [], frame: frame)
                         }
                         return
                     }
@@ -94,7 +94,8 @@ struct ARDrawingView: UIViewRepresentable {
                         self.updateGesture(
                             pinching: pinchDistance < 0.065,
                             screenPoint: point,
-                            featurePoints: frame.rawFeaturePoints?.points ?? []
+                            featurePoints: frame.rawFeaturePoints?.points ?? [],
+                            frame: frame
                         )
                     }
                 } catch {
@@ -108,17 +109,37 @@ struct ARDrawingView: UIViewRepresentable {
         private func updateGesture(
             pinching: Bool,
             screenPoint: CGPoint?,
-            featurePoints: [SIMD3<Float>]
+            featurePoints: [SIMD3<Float>],
+            frame: ARFrame
         ) {
             guard let arView else { return }
 
             if pinching, let screenPoint {
-                // Vision returns normalized coordinates with a bottom-left origin.
-                // This initial portrait mapping still needs on-device calibration.
-                let viewPoint = CGPoint(
-                    x: (1.0 - screenPoint.y) * arView.bounds.width,
-                    y: (1.0 - screenPoint.x) * arView.bounds.height
+                // Vision points use a bottom-left origin and the request uses
+                // .right orientation. Convert back to the camera buffer's
+                // top-left image coordinates before applying ARKit's transform.
+                let visionTopLeft = CGPoint(
+                    x: screenPoint.x,
+                    y: 1.0 - screenPoint.y
                 )
+                let cameraImagePoint = CGPoint(
+                    x: visionTopLeft.y,
+                    y: 1.0 - visionTopLeft.x
+                )
+                let displayTransform = frame.displayTransform(
+                    for: .portrait,
+                    viewportSize: arView.bounds.size
+                )
+                let normalizedViewPoint = cameraImagePoint.applying(displayTransform)
+                let viewPoint = CGPoint(
+                    x: normalizedViewPoint.x * arView.bounds.width,
+                    y: normalizedViewPoint.y * arView.bounds.height
+                )
+
+                guard arView.bounds.contains(viewPoint) else {
+                    statusChanged?("Держите руку в пределах экрана")
+                    return
+                }
 
                 // Prefer a real/estimated surface hit. If no surface is under
                 // the fingertip, fall back to ARKit's sparse world feature cloud.
