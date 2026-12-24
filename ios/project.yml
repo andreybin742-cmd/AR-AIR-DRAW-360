@@ -1,0 +1,20 @@
+name: ARAirDraw360
+options:
+  bundleIdPrefix: com.andreybin742
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  ARAirDraw360:
+    type: application
+    platform: iOS
+    sources:
+      - ARAirDraw360
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.andreybin742.arairdraw360
+        INFOPLIST_KEY_NSCameraUsageDescription: "Камера нужна, чтобы видеть реальное пространство и распознавать жест рисования."
+        INFOPLIST_KEY_UIRequiredDeviceCapabilities:
+          - arkit
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
