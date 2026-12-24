@@ -1,42 +1,29 @@
 <!doctype html>
 <html lang="ru">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#090914">
-  <title>AR AIR DRAW 360</title>
-  <link rel="stylesheet" href="style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0a0818">
+<title>AR AIR DRAW 360</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 </head>
 <body>
-  <main class="app">
-    <header class="topbar">
-      <div class="brand"><span class="brand-mark">✳</span><div><strong>AR AIR DRAW <i>360</i></strong><small>SPACE CREATION STUDIO</small></div></div>
-      <span class="live"><b></b> LOCAL STUDIO</span>
-    </header>
-    <section class="hero">
-      <div><p class="eyebrow">YOUR HANDS. YOUR SPACE.</p><h1>Рисуй в <span>воздухе.</span><br>Создавай в 3D.</h1><p class="intro">Создавай объёмные линии жестами руки и вращай готовую форму со всех сторон.</p></div>
-      <div class="status" id="status">КАМЕРА НЕ ЗАПУЩЕНА</div>
-    </section>
-    <section class="studio">
-      <div class="stage-wrap">
-        <div class="stage-head"><span>3D CANVAS</span><span id="modeLabel">AIR DRAW MODE</span></div>
-        <div id="stage" class="stage"><div class="stage-hint" id="stageHint"><span>✳</span><strong>Твоя 3D-сцена</strong><small>Включи камеру, чтобы начать рисовать</small></div></div>
-        <video id="video" playsinline autoplay muted></video>
-        <div class="cam-badge" id="camBadge">HAND TRACKING OFF</div>
-      </div>
-      <aside class="controls">
-        <div class="control-title">УПРАВЛЕНИЕ</div>
-        <button class="primary" id="startBtn">Включить камеру <span>↗</span></button>
-        <button class="secondary" id="viewBtn" disabled>Режим осмотра 3D</button>
-        <div class="control-group"><label for="color">ЦВЕТ ЛИНИИ</label><input id="color" type="color" value="#a78bfa"></div>
-        <div class="control-group"><label for="thickness">ТОЛЩИНА <b id="thicknessValue">0.035</b></label><input id="thickness" type="range" min="0.01" max="0.09" step="0.005" value="0.035"></div>
-        <div class="actions"><button id="undoBtn" disabled>↶ Отменить</button><button id="clearBtn" disabled>Очистить</button></div>
-        <button class="secondary" id="saveBtn" disabled>Сохранить 3D-сцену ↓</button>
-        <p class="tip"><b>Жест:</b> сведи большой и указательный пальцы — рисуй. Разведи — останови линию. В режиме осмотра вращай модель одним пальцем.</p>
-      </aside>
-    </section>
-    <footer>AR AIR DRAW 360 <span>EARLY WEB PROTOTYPE · CAMERA PERMISSION REQUIRED</span></footer>
-  </main>
-  <script type="module" src="app.js"></script>
-</body>
-</html>
+<header><h1>AR AIR DRAW 360</h1><nav><button id="modeDraw" class="on">AIR DRAW</button><button id="modeView">3D VIEW</button></nav></header>
+<main id="stage">
+  <video id="video" playsinline autoplay muted></video>
+  <div id="canvasHost"></div><div id="cursor" hidden></div>
+  <div id="badges"><span id="handBadge">Рука не найдена</span><span id="pinchBadge">Пальцы разомкнуты</span></div>
+  <div id="start"><p>Покажите руку камере и соедините большой и указательный пальцы, чтобы рисовать.</p><button id="startBtn">Включить камеру</button></div>
+  <div id="msg" role="alert" hidden></div>
+</main>
+<footer>
+  <label>Цвет <input id="color" type="color" value="#9b6cff"></label>
+  <label>Толщина <input id="width" type="range" min="1" max="10" value="4"></label>
+  <label>Глубина <input id="depth" type="range" min="0" max="10" value="5"></label>
+  <button id="turn">Повернуть на 45°</button><button id="undo">Отменить</button><button id="clear">Очистить</button>
+  <button id="png">Сохранить PNG</button><button id="glb">Сохранить 3D (GLB)</button>
+  <button id="flip">Сменить камеру</button><button id="track">Рука: вкл</button>
+</footer>
+<script type="module" src="app.js" onerror="const m=document.getElementById('msg');m.textContent='Не удалось загрузить приложение. Проверьте, что все файлы опубликованы в корне GitHub Pages, затем обновите страницу.';m.hidden=false"></script>
+</body></html>

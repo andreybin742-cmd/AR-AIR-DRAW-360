@@ -1,69 +1,118 @@
-import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js';
-import { OrbitControls } from 'https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/controls/OrbitControls.js';
-import { FilesetResolver, HandLandmarker } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/+esm';
-
-const $=id=>document.getElementById(id);
-const stage=$('stage'),video=$('video');
-let scene,camera,renderer,orbit,handLandmarker,stream,viewMode=false,drawing=false,lastPoint=null,currentPoints=[],lines=[],lastVideoTime=-1;
-const materialColor=()=>new THREE.Color($('color').value);
-function init3D(){
- scene=new THREE.Scene();scene.background=new THREE.Color('#0d0d1c');
- camera=new THREE.PerspectiveCamera(45,stage.clientWidth/stage.clientHeight,.01,100);camera.position.set(0,0,8);
- renderer=new THREE.WebGLRenderer({antialias:true,alpha:false});renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setSize(stage.clientWidth,stage.clientHeight);renderer.outputColorSpace=THREE.SRGBColorSpace;stage.prepend(renderer.domElement);
- scene.add(new THREE.AmbientLight(0xffffff,1.8));const light=new THREE.PointLight(0xa78bfa,30);light.position.set(3,4,5);scene.add(light);
- const grid=new THREE.GridHelper(12,24,0x39345d,0x211f38);grid.position.y=-2.2;scene.add(grid);
- orbit=new OrbitControls(camera,renderer.domElement);orbit.enableDamping=true;orbit.enabled=false;
- const resize=()=>{const w=stage.clientWidth,h=stage.clientHeight;camera.aspect=w/h;camera.updateProjectionMatrix();renderer.setSize(w,h)};
- new ResizeObserver(resize).observe(stage);
- function animate(){requestAnimationFrame(animate);orbit.update();renderer.render(scene,camera)}animate();
+const $ = id => document.getElementById(id);
+const video = $('video'), stage = $('stage'), cursor = $('cursor');
+let scene, tracker, camMod, handMod, facing = 'user', tracking = true, viewing = false, live = false;
+let pinched = false, pinchFrames = 0, baseHandSize = 0, depthZ = 0, cursorPosition = null, lastVideoTime = -1, raf = 0;
+const note = message => { $('msg').textContent = message; $('msg').hidden = !message; };
+const fail = error => { console.error('[AR AIR DRAW 360]', error); note(error?.message || String(error)); };
+const badge = (id, active, text) => { $(id).classList.toggle('on', active); $(id).textContent = text; };
+function releaseStroke() {
+  pinched = false; pinchFrames = 0; baseHandSize = 0; depthZ = 0; cursorPosition = null;
+  scene?.end(); cursor.hidden = true; cursor.classList.remove('on');
+  badge('pinchBadge', false, 'Пальцы разомкнуты');
 }
-function addStroke(points,color,width){
- if(points.length<2)return;
- const curve=new THREE.CatmullRomCurve3(points.map(p=>new THREE.Vector3(...p)));
- const mesh=new THREE.Mesh(new THREE.TubeGeometry(curve,Math.max(24,points.length*5),width,8,false),new THREE.MeshStandardMaterial({color,roughness:.3,metalness:.15,emissive:color,emissiveIntensity:.12}));
- scene.add(mesh);lines.push({mesh,points:points.map(p=>[...p]),color,width});
+function lostHand() { releaseStroke(); badge('handBadge', false, 'Рука не найдена'); }
+async function openCamera() {
+  await camMod.startCamera(video, facing);
+  video.classList.toggle('mirror', facing === 'user'); lastVideoTime = -1; live = true; $('start').hidden = true;
 }
-function finishStroke(){if(currentPoints.length>1)addStroke(currentPoints,$('color').value,Number($('thickness').value));currentPoints=[];drawing=false;lastPoint=null;updateButtons()}
-function updateButtons(){const has=lines.length>0;$('undoBtn').disabled=!has;$('clearBtn').disabled=!has;$('saveBtn').disabled=!has}
-function landmarkPoint(p){return [-(p.x-.5)*5,(.5-p.y)*3.2,THREE.MathUtils.clamp(-p.z*2,-.8,.8)]}
-function distance(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
-function processHands(){
- if(!handLandmarker||video.readyState<2)return;
- if(video.currentTime===lastVideoTime)return;lastVideoTime=video.currentTime;
- const result=handLandmarker.detectForVideo(video,performance.now());
- const hand=result.landmarks?.[0];
- if(!hand){if(drawing)finishStroke();$('camBadge').textContent='HAND NOT FOUND';return}
- $('camBadge').textContent='HAND TRACKING ACTIVE';
- const pinching=distance(hand[4],hand[8])<.105;
- if(!viewMode&&pinching){
-  const point=landmarkPoint(hand[8]);
-  if(!drawing){drawing=true;currentPoints=[point]}else if(!lastPoint||new THREE.Vector3(...lastPoint).distanceTo(new THREE.Vector3(...point))>.025)currentPoints.push(point);
-  lastPoint=point;
- }else if(drawing)finishStroke();
+$('startBtn').addEventListener('click', async () => {
+  const button = $('startBtn'); button.disabled = true; note('');
+  try {
+    camMod ??= await import('./camera.js');
+    await openCamera();
+    note('Камера работает. Загружаю распознавание руки…');
+    handMod ??= await import('./hand.js');
+    tracker ??= await handMod.createHandTracker();
+    note('Готово. Покажите руку камере.');
+    setTimeout(() => { if ($('msg').textContent.startsWith('Готово.')) note(''); }, 2200);
+  } catch (error) { fail(error); $('start').hidden = false; }
+  finally { button.disabled = false; }
+});
+function detectHand() {
+  if (!tracker || !live || viewing || !tracking || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+  if (video.currentTime === lastVideoTime) return;
+  lastVideoTime = video.currentTime;
+  const landmarks = tracker.detectForVideo(video, performance.now())?.landmarks?.[0];
+  if (!landmarks) return lostHand();
+  badge('handBadge', true, 'Рука найдена');
+  const w = stage.clientWidth, h = stage.clientHeight;
+  const hand = handMod.readHand(landmarks, video.videoWidth, video.videoHeight);
+  const scale = Math.max(w / video.videoWidth, h / video.videoHeight);
+  let x = hand.x * scale + (w - video.videoWidth * scale) / 2;
+  const y = hand.y * scale + (h - video.videoHeight * scale) / 2;
+  if (facing === 'user') x = w - x;
+  const next = { x, y };
+  cursorPosition = cursorPosition
+    ? { x: cursorPosition.x + (x - cursorPosition.x) * .55, y: cursorPosition.y + (y - cursorPosition.y) * .55 }
+    : next;
+  cursor.hidden = false; cursor.style.left = cursorPosition.x + 'px'; cursor.style.top = cursorPosition.y + 'px';
+  const wantsPinch = hand.pinch < (pinched ? .48 : .28);
+  pinchFrames = wantsPinch === pinched ? 0 : pinchFrames + 1;
+  if (pinchFrames >= 2) {
+    pinched = wantsPinch; pinchFrames = 0;
+    if (pinched) { baseHandSize = hand.size; depthZ = 0; cursorPosition = next; }
+    else { baseHandSize = 0; depthZ = 0; scene.end(); }
+  }
+  cursor.classList.toggle('on', pinched);
+  badge('pinchBadge', pinched, pinched ? 'Рисую' : 'Пальцы разомкнуты');
+  const depth = Number($('depth').value);
+  const target = baseHandSize && depth > 0 ? Math.max(-2, Math.min(2, (hand.size / baseHandSize - 1) * depth * .45)) : 0;
+  depthZ += (target - depthZ) * .18;
+  if (pinched) scene.addPoint(cursorPosition.x, cursorPosition.y, depthZ, $('color').value, Number($('width').value) * .012);
 }
-async function start(){
- $('startBtn').disabled=true;$('status').textContent='ПРОВЕРКА КАМЕРЫ…';
- try{
-  if(!window.isSecureContext)throw new Error('Соединение не защищено. Открой сайт по HTTPS.');
-  if(!navigator.mediaDevices?.getUserMedia)throw new Error('Браузер не предоставляет доступ к камере. Открой сайт в Safari или Chrome.');
-  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'user'},width:{ideal:640},height:{ideal:480}},audio:false});
-  video.srcObject=stream;video.muted=true;video.playsInline=true;video.style.display='block';
-  await video.play();
-  $('status').textContent='КАМЕРА РАБОТАЕТ · ЗАГРУЗКА РАСПОЗНАВАНИЯ…';$('camBadge').textContent='VIDEO ACTIVE';
-  const vision=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm');
-  const model='https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
-  try{handLandmarker=await HandLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:model,delegate:'GPU'},runningMode:'VIDEO',numHands:1});}
-  catch(gpuError){console.warn('GPU delegate failed; trying CPU',gpuError);handLandmarker=await HandLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:model,delegate:'CPU'},runningMode:'VIDEO',numHands:1});}
-  $('status').textContent='КАМЕРА И РАСПОЗНАВАНИЕ АКТИВНЫ';$('camBadge').textContent='HAND TRACKING ACTIVE';$('startBtn').textContent='Камера включена';$('viewBtn').disabled=false;
-  $('stageHint').style.display='none';$('modeLabel').textContent='AIR DRAW MODE';
-  const loop=()=>{if(video.srcObject){try{processHands()}catch(err){console.error(err);$('camBadge').textContent='TRACKING ERROR'}requestAnimationFrame(loop)}};loop();
- }catch(e){console.error(e);$('status').textContent='ОШИБКА: '+(e.name||'START')+' — '+e.message;$('camBadge').textContent='CAMERA ERROR';$('startBtn').disabled=false;$('startBtn').textContent='Повторить запуск';alert('AR AIR DRAW 360: '+(e.name||'Ошибка')+'\n'+e.message+'\n\nПроверь разрешение камеры для этого сайта.');}
+function setMode(view) {
+  if (!scene) return;
+  releaseStroke(); viewing = view; scene.view(view);
+  video.style.visibility = view ? 'hidden' : 'visible';
+  $('start').hidden = view || live;
+  $('modeView').classList.toggle('on', view); $('modeDraw').classList.toggle('on', !view);
 }
-$('startBtn').addEventListener('click',start);
-$('viewBtn').addEventListener('click',()=>{viewMode=!viewMode;if(drawing)finishStroke();orbit.enabled=viewMode;$('viewBtn').textContent=viewMode?'Вернуться к рисованию':'Режим осмотра 3D';$('modeLabel').textContent=viewMode?'3D VIEW MODE':'AIR DRAW MODE';$('camBadge').textContent=viewMode?'DRAG TO ROTATE':'PINCH TO DRAW'});
-$('undoBtn').addEventListener('click',()=>{const item=lines.pop();if(item)scene.remove(item.mesh);updateButtons()});
-$('clearBtn').addEventListener('click',()=>{for(const item of lines)scene.remove(item.mesh);lines=[];finishStroke();updateButtons()});
-$('color').addEventListener('input',()=>{});
-$('thickness').addEventListener('input',e=>$('thicknessValue').textContent=Number(e.target.value).toFixed(3));
-$('saveBtn').addEventListener('click',()=>{const data={app:'AR AIR DRAW 360',createdAt:new Date().toISOString(),note:'Depth is estimated from a single RGB camera; this is not metric AR tracking.',strokes:lines.map(({points,color,width})=>({points,color,width}))};const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='ar-air-draw-360-scene.json';a.click();URL.revokeObjectURL(url)});
-init3D();
+function download(blob, filename) {
+  if (!blob || !blob.size) throw new Error('Не удалось сформировать файл. Попробуйте ещё раз.');
+  const url = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+function saveAs(type) {
+  return async () => {
+    try {
+      if (!scene?.count()) return note('Сначала нарисуйте что-нибудь.');
+      releaseStroke(); download(await scene[type](), 'air-draw.' + type); note('Файл air-draw.' + type + ' подготовлен.');
+    } catch (error) { fail(error); }
+  };
+}
+$('modeDraw').addEventListener('click', () => setMode(false));
+$('modeView').addEventListener('click', () => setMode(true));
+$('turn').addEventListener('click', () => { releaseStroke(); scene?.turn(); });
+$('undo').addEventListener('click', () => { releaseStroke(); scene?.undo(); });
+$('clear').addEventListener('click', () => { releaseStroke(); scene?.clear(); });
+$('png').addEventListener('click', saveAs('png'));
+$('glb').addEventListener('click', saveAs('glb'));
+$('flip').addEventListener('click', async () => {
+  if (!live) return note('Сначала включите камеру.');
+  const button = $('flip'), oldFacing = facing; button.disabled = true;
+  facing = facing === 'user' ? 'environment' : 'user'; lostHand();
+  try { await openCamera(); note('Камера переключена.'); setTimeout(() => note(''), 1600); }
+  catch (error) { facing = oldFacing; live = false; $('start').hidden = false; fail(error); }
+  finally { button.disabled = false; }
+});
+$('track').addEventListener('click', () => {
+  tracking = !tracking; $('track').textContent = 'Рука: ' + (tracking ? 'вкл' : 'выкл');
+  if (!tracking) lostHand();
+});
+$('msg').addEventListener('click', () => note(''));
+document.addEventListener('visibilitychange', () => { if (document.hidden) releaseStroke(); });
+window.addEventListener('pagehide', () => { cancelAnimationFrame(raf); camMod?.stopCamera(video); });
+try {
+  scene = (await import('./scene.js')).createScene($('canvasHost'));
+  let errors = 0;
+  const loop = () => {
+    try { detectHand(); errors = 0; }
+    catch (error) {
+      console.error('Ошибка обработки кадра:', error);
+      if (++errors >= 5) { fail(new Error('Ошибка распознавания руки. Попробуйте выключить и снова включить камеру.')); tracking = false; $('track').textContent = 'Рука: выкл'; lostHand(); }
+    }
+    scene.render(); raf = requestAnimationFrame(loop);
+  };
+  loop();
+} catch (error) { fail(new Error('Не удалось запустить 3D-сцену: ' + error.message)); }
