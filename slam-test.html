@@ -29,7 +29,7 @@ button{border:0;border-radius:14px;background:#9b6cff;color:#fff;font-weight:700
 <div>Состояние: <span id="state">Ожидание запуска</span></div>
 <div id="details">Проверяем настоящую фиксацию 3D-объекта в комнате через камеру + гироскоп.</div>
 </section>
-<div id="hint" hidden>Медленно смещай телефон в сторону примерно на полметра, затем обойди куб. Смотри на него с разных углов.</div>
+<div id="hint" hidden>Куб теперь ближе и крупнее. Двигай телефон плавно, сначала влево-вправо на 20–30 см, затем обойди куб. Для стабильного трекинга держи в кадре детали комнаты.</div>
 <section id="start">
 <h2>Проверка пространственного трекинга</h2>
 <p>Это отдельный тест настоящего SLAM в браузере. Он нужен, чтобы проверить, держится ли объект на месте в твоём iPhone 12, прежде чем переносить технологию в рисование пальцами.</p>
@@ -50,8 +50,8 @@ const scene=new THREE.Scene();
 const camera=new THREE.PerspectiveCamera(60,1,.01,100);
 scene.add(new THREE.HemisphereLight(0xffffff,0x554477,2));
 const light=new THREE.DirectionalLight(0xffffff,1.3);light.position.set(2,4,3);scene.add(light);
-const cube=new THREE.Mesh(new THREE.BoxGeometry(.22,.22,.22),new THREE.MeshStandardMaterial({color:0x9b6cff,roughness:.4}));
-cube.position.set(0,-.15,-1.5);
+const cube=new THREE.Mesh(new THREE.BoxGeometry(.28,.28,.28),new THREE.MeshStandardMaterial({color:0x9b6cff,roughness:.4}));
+cube.position.set(0,-.08,-.85);
 const edges=new THREE.LineSegments(new THREE.EdgesGeometry(cube.geometry),new THREE.LineBasicMaterial({color:0xffffff}));
 cube.add(edges);scene.add(cube);
 let session;
@@ -68,7 +68,8 @@ try{
   prefer:'engine',
   engineThread:'page',
   processingSize:640,
-  cameraSize:1280
+  cameraSize:1280,
+  fieldOfView:70
  });
  session.onFrame(()=>{
   const t=session.tracking||'starting';
