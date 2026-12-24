@@ -10,7 +10,7 @@ export function createScene(host) {
   const camera = new THREE.PerspectiveCamera(50, 1, .1, 100);
   scene.add(art, new THREE.HemisphereLight(0xffffff, 0x443388, 2.2));
   const light = new THREE.DirectionalLight(0xffffff, 1.4); light.position.set(2, 3, 4); scene.add(light);
-  const controls = new OrbitControls(camera, renderer.domElement);\n  let deviceOrientationActive = false;\n  const deviceEuler = new THREE.Euler();\n  const deviceQuaternion = new THREE.Quaternion();\n  const screenQuaternion = new THREE.Quaternion();\n  const cameraCorrection = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);\n  const zAxis = new THREE.Vector3(0, 0, 1);
+  const controls = new OrbitControls(camera, renderer.domElement);\n  let deviceOrientationActive = false;\n  const deviceEuler = new THREE.Euler();\n  const deviceQuaternion = new THREE.Quaternion();\n  const screenQuaternion = new THREE.Quaternion();\n  const initialSensorQuaternion = new THREE.Quaternion();\n  const initialCameraQuaternion = new THREE.Quaternion();\n  let orientationCalibrated = false;\n  const cameraCorrection = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);\n  const zAxis = new THREE.Vector3(0, 0, 1);
   controls.enableDamping = true; controls.dampingFactor = .08; controls.enabled = false;
   const home = () => { camera.position.set(0, 0, 6); controls.target.set(0, 0, 0); controls.update(); };
   home();
@@ -45,7 +45,7 @@ export function createScene(host) {
     stroke.group.add(ball(stroke.radius, stroke.material, points[points.length - 1]));
   }
   return {
-    setDeviceOrientation(alpha, beta, gamma, angle = 0) {\n      if (controls.enabled) return;\n      deviceEuler.set(THREE.MathUtils.degToRad(beta), THREE.MathUtils.degToRad(alpha), -THREE.MathUtils.degToRad(gamma), 'YXZ');\n      deviceQuaternion.setFromEuler(deviceEuler);\n      screenQuaternion.setFromAxisAngle(zAxis, -THREE.MathUtils.degToRad(angle));\n      camera.quaternion.copy(deviceQuaternion).multiply(screenQuaternion).multiply(cameraCorrection);\n      deviceOrientationActive = true;\n    },\n    addPoint(x, y, z, color, radius) {
+    setDeviceOrientation(alpha, beta, gamma, angle = 0) {\n      if (controls.enabled) return;\n      deviceEuler.set(THREE.MathUtils.degToRad(beta), THREE.MathUtils.degToRad(alpha), -THREE.MathUtils.degToRad(gamma), 'YXZ');\n      deviceQuaternion.setFromEuler(deviceEuler);\n      screenQuaternion.setFromAxisAngle(zAxis, -THREE.MathUtils.degToRad(angle));\n      deviceQuaternion.multiply(screenQuaternion).multiply(cameraCorrection);\n      if (!orientationCalibrated) {\n        initialSensorQuaternion.copy(deviceQuaternion);\n        initialCameraQuaternion.copy(camera.quaternion);\n        orientationCalibrated = true;\n      }\n      const delta = initialSensorQuaternion.clone().invert().multiply(deviceQuaternion);\n      camera.quaternion.copy(initialCameraQuaternion).multiply(delta);\n      deviceOrientationActive = true;\n    },\n    addPoint(x, y, z, color, radius) {
       const w = host.clientWidth, h = host.clientHeight; if (!w || !h) return;
       const ndc = new THREE.Vector3(x / w * 2 - 1, 1 - y / h * 2, .5).unproject(camera);
       const direction = ndc.sub(camera.position).normalize(); if (Math.abs(direction.z) < 1e-5) return;
