@@ -159,10 +159,15 @@ function detect(){
 }
 function updateFrame(){
  frameCounter++;
- try{detect()}catch(e){console.error(e);setStatus('Ошибка распознавания руки')}
- if(frameCounter%15===0&&session?.details){
-  const d=session.details();
-  diag.textContent='Трекинг: '+session.tracking+' · точки карты: '+(d.mapPoints??'?')+' · FPS: '+(d.fps??'?')+' · gyro: '+(d.gyro??'?')+' · масштаб: '+(d.scale??'?');
+ try{detect()}catch(e){console.error('Hand tracking:',e);setStatus('Ошибка распознавания руки')}
+ // Diagnostics must never be allowed to interrupt the AR render loop.
+ if(frameCounter%30===0){
+  try{
+   if(typeof session?.details==='function'){
+    const d=session.details();
+    if(d)diag.textContent='Трекинг: '+(session.tracking??'?')+' · точки карты: '+(d.mapPoints??'?')+' · FPS: '+(d.fps??'?')+' · gyro: '+(d.gyro??'?')+' · масштаб: '+(d.scale??'?');
+   }
+  }catch(e){console.warn('AR diagnostics:',e)}
  }
 }
 $('go').addEventListener('click',async()=>{
