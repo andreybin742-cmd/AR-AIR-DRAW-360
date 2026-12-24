@@ -2,7 +2,7 @@ import * as camMod from './camera.js';
 
 const $ = id => document.getElementById(id);
 const video = $('video'), stage = $('stage'), cursor = $('cursor');
-let scene, tracker, handMod, facing = 'user', tracking = true, viewing = false, live = false;
+let scene, tracker, handMod, facing = 'environment', tracking = true, viewing = false, live = false;
 let pinched = false, pinchFrames = 0, baseHandSize = 0, depthZ = 0, cursorPosition = null, lastVideoTime = -1, raf = 0;
 const note = message => { $('msg').textContent = message; $('msg').hidden = !message; };
 const fail = error => { console.error('[AR AIR DRAW 360]', error); note(error?.message || String(error)); };
