@@ -3,7 +3,7 @@ import * as camMod from './camera.js';
 const $ = id => document.getElementById(id);
 const video = $('video'), stage = $('stage'), cursor = $('cursor');
 let scene, tracker, handMod, facing = 'environment', tracking = true, viewing = false, live = false;
-let pinched = false, pinchFrames = 0, baseHandSize = 0, depthZ = 0, cursorPosition = null, lastVideoTime = -1, raf = 0;
+let pinched = false, pinchFrames = 0, baseHandSize = 0, depthZ = 0, cursorPosition = null, lastVideoTime = -1, raf = 0, motionEnabled = false;\nlet screenAngle = 0;\nfunction onDeviceOrientation(event) {\n  if (event.alpha == null || event.beta == null || event.gamma == null) return;\n  scene?.setDeviceOrientation(event.alpha, event.beta, event.gamma, screenAngle);\n  motionEnabled = true; badge('motionBadge', true, 'Поворот отслеживается');\n}\nasync function enableMotion() {\n  try {\n    if (!('DeviceOrientationEvent' in window)) throw new Error('Датчик ориентации недоступен в этом браузере.');\n    if (typeof DeviceOrientationEvent.requestPermission === 'function') {\n      const permission = await DeviceOrientationEvent.requestPermission();\n      if (permission !== 'granted') throw new Error('Доступ к датчикам движения не разрешён.');\n    }\n    screenAngle = screen.orientation?.angle ?? (window.orientation || 0);\n    window.addEventListener('deviceorientation', onDeviceOrientation, true);\n    note('Включаю отслеживание поворота телефона…');\n  } catch (error) { badge('motionBadge', false, 'Поворот недоступен'); note(error.message); }\n}
 const note = message => { $('msg').textContent = message; $('msg').hidden = !message; };
 const fail = error => { console.error('[AR AIR DRAW 360]', error); note(error?.message || String(error)); };
 const badge = (id, active, text) => { $(id).classList.toggle('on', active); $(id).textContent = text; };
@@ -103,7 +103,7 @@ $('track').addEventListener('click', () => {
 });
 $('msg').addEventListener('click', () => note(''));
 document.addEventListener('visibilitychange', () => { if (document.hidden) releaseStroke(); });
-window.addEventListener('pagehide', () => { cancelAnimationFrame(raf); camMod?.stopCamera(video); });
+window.addEventListener('pagehide', () => { cancelAnimationFrame(raf); window.removeEventListener('deviceorientation', onDeviceOrientation, true); camMod?.stopCamera(video); });\nwindow.addEventListener('orientationchange', () => { screenAngle = screen.orientation?.angle ?? (window.orientation || 0); });
 try {
   scene = (await import('./scene.js')).createScene($('canvasHost'));
   let errors = 0;
