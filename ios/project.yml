@@ -10,13 +10,11 @@ targets:
     sources:
       - ARAirDraw360
     info:
-      properties:
-        NSCameraUsageDescription: "Камера нужна, чтобы видеть реальное пространство и распознавать жест рисования."
-        UIRequiredDeviceCapabilities:
-          - arkit
+      path: ARAirDraw360/Info.plist
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.andreybin742.arairdraw360
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        GENERATE_INFOPLIST_FILE: YES
