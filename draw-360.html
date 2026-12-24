@@ -120,7 +120,7 @@ function finishStroke(){
  strokes.push(s.group);
  setStatus(anchored?'Штрих закреплён в комнате':'Штрих готов, но привязка не подтвердилась',anchored);
 }
-function stopPinch(){pinched=false;pinchCandidate=0;finishStroke();cursor.hidden=true;lastDrawPoint=null;}
+function stopPinch(){pinched=false;pinchCandidate=0;finishStroke();cursor.hidden=true;lastDrawPoint=null;drawPlaneReady=false;}
 function detect(){
  if(!video||!handTracker||video.readyState<2||video.currentTime===lastVideoTime)return;
  lastVideoTime=video.currentTime;
@@ -142,7 +142,7 @@ function detect(){
  smoothedPinch=smoothedPinch==null?rawPinch:smoothedPinch*.55+rawPinch*.45;
  const pinch=smoothedPinch;
  const wants=pinched?pinch<.52:pinch<.31;
- if(wants!==pinched){pinchCandidate++;if(pinchCandidate>=2){pinched=wants;pinchCandidate=0;if(pinched)prepareDrawingPlane();else{drawPlaneReady=false;finishStroke();}}}
+ if(wants!==pinched){pinchCandidate++;if(pinchCandidate>=2){pinched=wants;pinchCandidate=0;if(pinched)prepareDrawingPlane();else{drawPlaneReady=false;finishStroke();lastDrawPoint=null;}}}
  else pinchCandidate=0;
  cursor.style.borderColor=pinched?'#9b6cff':'#fff';
  cursor.style.boxShadow=pinched?'0 0 0 7px #9b6cff88':'0 0 0 5px #9b6cff66';
